@@ -1,11 +1,4 @@
-"""Background ingest worker: chunk → embed → index uploaded docs (ENT-06).
-
-Usage (standalone)::
-
-    python -m agentic_graphrag.knowledge.ingest_worker --once
-
-Or use ``IngestWorker`` as a background thread in the API process.
-"""
+"""Background ingest worker: chunk → embed → index uploaded docs (ENT-06)."""
 
 from __future__ import annotations
 
@@ -119,26 +112,29 @@ class IngestWorker:
     def process_doc(
         self, doc_id: str, *, batch_id: str = "", tenant_id: str | None = None
     ) -> IngestResult:
-        """Process a single document: chunk → embed → upsert → graph (when wired)."""
+        """Process a single document: chunk → embed → replace → graph (when wired)."""
         doc = self.doc_store.get(doc_id, tenant_id=tenant_id)
         if doc is None:
             return IngestResult(doc_id=doc_id, error="not_found")
+        effective_tenant = doc.tenant_id or str(doc.metadata.get("tenant_id") or "")
         chunks = chunk_document(
             doc,
             chunk_size=self.config.chunk_size_chars,
             overlap=self.config.chunk_overlap_chars,
         )
         if not chunks:
+            self._purge_doc_chunks(doc_id, tenant_id=effective_tenant)
             self._processed.add(doc_id)
             return IngestResult(doc_id=doc_id)
         embed_error = self._embed_chunks(chunks)
-        indexed = self._index_chunks(doc_id, chunks)
+        if embed_error is not None:
+            return IngestResult(doc_id=doc_id, chunks_created=len(chunks), error=embed_error)
+        indexed = self._index_chunks(doc_id, chunks, tenant_id=effective_tenant)
         self._processed.add(doc_id)
         return IngestResult(
             doc_id=doc_id,
             chunks_created=len(chunks),
             chunks_indexed=indexed,
-            error=embed_error,
             graph=self._ingest_graph(chunks, doc.tenant_id, batch_id),
         )
 
@@ -178,7 +174,17 @@ class IngestWorker:
             logger.warning("Embed failed for %d/%d chunks", failures, len(chunks))
         return None
 
-    def _index_chunks(self, doc_id: str, chunks: list[Any]) -> int:
+    def _purge_doc_chunks(self, doc_id: str, *, tenant_id: str) -> None:
+        self.vector_store.delete_by_doc_id(doc_id, tenant_id=tenant_id)
+        if self.fulltext_store is None:
+            return
+        try:
+            self.fulltext_store.delete_by_doc_id(doc_id, tenant_id=tenant_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Fulltext delete failed for %s: %s", doc_id, exc)
+
+    def _index_chunks(self, doc_id: str, chunks: list[Any], *, tenant_id: str) -> int:
+        self._purge_doc_chunks(doc_id, tenant_id=tenant_id)
         embedded = [chunk for chunk in chunks if chunk.embedding]
         indexed = self.vector_store.upsert(embedded) if embedded else 0
         if self.fulltext_store is None:
@@ -250,13 +256,7 @@ class IngestWorker:
         return results
 
     def _finalize(self, task_id: str, status: IngestStatus, message: str) -> None:
-        """Record the terminal status — bookkeeping must never look like failure.
-
-        A stale requeue racing this worker puts the task back in QUEUED, which
-        makes EXTRACTING → DONE invalid. That ValueError used to be caught by the
-        batch handler and rewritten as FAILED, marking a *successful* task failed
-        (docs/design/BUSINESS_LOGIC.md BL-06). Log it and leave the status alone.
-        """
+        """Record terminal status; log invalid transitions without overwriting as FAILED."""
         try:
             self._queue.transition(task_id, status, message=message, owner=self.worker_id)
         except (KeyError, ValueError) as exc:
@@ -283,9 +283,7 @@ class IngestWorker:
                 results = self.run_once()
                 if results:
                     logger.info(
-                        "Ingested %d docs: %s",
-                        len(results),
-                        ", ".join(r.doc_id for r in results),
+                        "Ingested %d docs: %s", len(results), ", ".join(r.doc_id for r in results)
                     )
             except Exception as exc:  # noqa: BLE001
                 logger.error("IngestWorker error: %s", exc)

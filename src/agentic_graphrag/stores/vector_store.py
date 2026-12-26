@@ -99,6 +99,20 @@ class QdrantVectorStore:
             out.append((chunk, float(hit.score)))
         return out
 
+    def delete_by_doc_id(self, doc_id: str, *, tenant_id: str | None = None) -> int:
+        from qdrant_client.http import models as qm
+
+        names = {c.name for c in self._client.get_collections().collections}
+        if self._collection not in names:
+            return 0
+        delete_filter = _qdrant_doc_filter(doc_id, tenant_id=tenant_id)
+        deleted = _qdrant_count(self._client, self._collection, delete_filter)
+        self._client.delete(
+            collection_name=self._collection,
+            points_selector=qm.FilterSelector(filter=delete_filter),
+        )
+        return deleted
+
     def clear(self) -> None:
         from qdrant_client.http import models as qm
 
@@ -157,11 +171,39 @@ class InMemoryVectorStore:
         scored.sort(key=lambda x: x[1], reverse=True)
         return scored[:top_k]
 
+    def delete_by_doc_id(self, doc_id: str, *, tenant_id: str | None = None) -> int:
+        before = len(self._items)
+        self._items = [
+            ch
+            for ch in self._items
+            if not (ch.doc_id == doc_id and tenant_matches(ch.tenant_id, tenant_id))
+        ]
+        return before - len(self._items)
+
     def clear(self) -> None:
         self._items.clear()
 
     def close(self) -> None:
         return None
+
+
+def _qdrant_doc_filter(doc_id: str, *, tenant_id: str | None) -> Any:
+    from qdrant_client.http import models as qm
+
+    must: list[Any] = [qm.FieldCondition(key="doc_id", match=qm.MatchValue(value=doc_id))]
+    tenant_flt = build_qdrant_filter(tenant_id, None)
+    if tenant_flt is not None:
+        must.append(tenant_flt)
+    return qm.Filter(must=must)
+
+
+def _qdrant_count(client: Any, collection: str, flt: Any) -> int:
+    count_fn = getattr(client, "count", None)
+    if not callable(count_fn):
+        return 0
+    res = count_fn(collection_name=collection, count_filter=flt, exact=True)
+    raw = getattr(res, "count", 0)
+    return raw if isinstance(raw, int) else 0
 
 
 def _cosine(a: list[float], b: list[float]) -> float:

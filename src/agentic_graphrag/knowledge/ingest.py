@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from agentic_graphrag.core.ports.stores import ChunkRecord, DocumentRecord
+from agentic_graphrag.knowledge.markdown_chunker import chunk_markdown
 
 _SUPPORTED = {".md", ".txt", ".html", ".htm"}
 
@@ -52,30 +53,7 @@ def chunk_text(
     chunk_size: int = 1200,
     overlap: int = 150,
 ) -> list[str]:
-    text = text.strip()
-    if not text:
-        return []
-    if chunk_size <= 0:
-        raise ValueError("chunk_size must be positive")
-    overlap = max(0, min(overlap, chunk_size - 1))
-    chunks: list[str] = []
-    start = 0
-    n = len(text)
-    while start < n:
-        end = min(start + chunk_size, n)
-        # Prefer break at paragraph/sentence boundary
-        if end < n:
-            window = text[start:end]
-            break_at = max(window.rfind("\n\n"), window.rfind("。"), window.rfind(". "))
-            if break_at > chunk_size // 3:
-                end = start + break_at + 1
-        piece = text[start:end].strip()
-        if piece:
-            chunks.append(piece)
-        if end >= n:
-            break
-        start = max(end - overlap, start + 1)
-    return chunks
+    return [c.text for c in chunk_markdown(text, chunk_size=chunk_size, overlap=overlap)]
 
 
 def chunk_document(
@@ -84,15 +62,22 @@ def chunk_document(
     chunk_size: int = 1200,
     overlap: int = 150,
 ) -> list[ChunkRecord]:
-    pieces = chunk_text(doc.content, chunk_size=chunk_size, overlap=overlap)
-    return [
-        ChunkRecord(
-            chunk_id=f"{doc.doc_id}:{i}",
-            doc_id=doc.doc_id,
-            text=piece,
-            index=i,
-            metadata={"title": doc.title, **doc.metadata},
-            tenant_id=doc.tenant_id or str(doc.metadata.get("tenant_id") or ""),
+    structured = chunk_markdown(doc.content, chunk_size=chunk_size, overlap=overlap)
+    tenant = doc.tenant_id or str(doc.metadata.get("tenant_id") or "")
+    records: list[ChunkRecord] = []
+    for i, item in enumerate(structured):
+        meta: dict[str, object] = {"title": doc.title, **doc.metadata}
+        if item.section_path:
+            meta["section_path"] = item.section_path
+            meta["section_heading"] = item.section_heading
+        records.append(
+            ChunkRecord(
+                chunk_id=f"{doc.doc_id}:{i}",
+                doc_id=doc.doc_id,
+                text=item.text,
+                index=i,
+                metadata=meta,
+                tenant_id=tenant,
+            )
         )
-        for i, piece in enumerate(pieces)
-    ]
+    return records
