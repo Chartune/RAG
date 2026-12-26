@@ -12,6 +12,7 @@ from agentic_graphrag.core.ports.capabilities import (
     RelationLister,
 )
 from agentic_graphrag.core.ports.stores import EntityRecord, PathRecord, RelationRecord
+from agentic_graphrag.core.tenancy import scoped_id
 from agentic_graphrag.core.tenancy import tenant_matches as _tenant_matches
 
 
@@ -44,7 +45,7 @@ class InMemoryGraphStore(EntityLister, RelationLister, RelationDeletion, EntityM
     def rewire_entity(self, drop_id: str, keep_id: str, *, keep_name: str, tenant_id: str) -> None:
         self._by_name = None
         for relation in self._relations.values():
-            if relation.tenant_id != tenant_id:
+            if not _tenant_matches(relation.tenant_id, tenant_id):
                 continue
             if relation.head_id == drop_id:
                 relation.head_id, relation.head_name = keep_id, keep_name
@@ -64,7 +65,7 @@ class InMemoryGraphStore(EntityLister, RelationLister, RelationDeletion, EntityM
         keys = [
             k
             for k, rec in self._relations.items()
-            if rec.id == relation_id and (tenant_id is None or rec.tenant_id == tenant_id)
+            if rec.id == relation_id and _tenant_matches(rec.tenant_id, tenant_id)
         ]
         for key in keys:
             del self._relations[key]
@@ -281,4 +282,4 @@ def _path(nodes: list[EntityRecord], relations: list[RelationRecord]) -> PathRec
 
 
 def _key(tenant_id: str, value: str) -> str:
-    return f"{tenant_id}\0{value}"
+    return scoped_id(tenant_id, value)

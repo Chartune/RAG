@@ -32,6 +32,26 @@ def content_hash(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
+def _normalize_filter_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _normalize_filter_value(v) for k, v in sorted(value.items())}
+    if isinstance(value, (set, frozenset)):
+        return sorted((_normalize_filter_value(v) for v in value), key=repr)
+    if isinstance(value, (list, tuple)):
+        return [_normalize_filter_value(v) for v in value]
+    return value
+
+
+def _normalize_filters(filters: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not filters:
+        return None
+    return {k: _normalize_filter_value(v) for k, v in sorted(filters.items())}
+
+
+def _normalize_threshold(score_threshold: float | None) -> float | None:
+    return float(score_threshold) if score_threshold is not None else None
+
+
 @dataclass
 class CacheEntry:
     value: Any
@@ -90,11 +110,7 @@ class MemoryCache:
 
     def stats(self) -> dict[str, int]:
         with self._lock:
-            return {
-                "size": len(self._data),
-                "hits": self.hits,
-                "misses": self.misses,
-            }
+            return {"size": len(self._data), "hits": self.hits, "misses": self.misses}
 
 
 class RetrievalCache:
@@ -114,16 +130,27 @@ class RetrievalCache:
         self.embeddings = MemoryCache(max_entries=50_000)
         self.cache_dir = Path(cache_dir) if cache_dir else None
 
-    def retrieval_key(self, query: str, tools: str = "", *, tenant_id: str | None = None) -> str:
-        """Tenant-scoped key — a tenant-scoped run must never read another's hits.
-
-        Before ENT-06 hardening the key omitted the tenant and isolation relied
-        on tenant-scoped runs *bypassing* the cache, which silently disabled
-        P3-PERF-04 for every authenticated query. Scoping the key restores the
-        cache and makes isolation structural (BL-04).
-        """
+    def retrieval_key(
+        self,
+        query: str,
+        tools: str = "",
+        *,
+        tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
+    ) -> str:
+        """Tenant-scoped key — a tenant-scoped run must never read another's hits."""
         v = self.index_version.current()
-        scope = json.dumps([tenant_id, normalize_query_key(query), tools])
+        scope = json.dumps(
+            [
+                tenant_id,
+                normalize_query_key(query),
+                tools,
+                _normalize_filters(filters),
+                _normalize_threshold(score_threshold),
+            ],
+            sort_keys=True,
+        )
         return f"ret:v{v}:{content_hash(scope)}"
 
     def answer_key(
@@ -135,11 +162,23 @@ class RetrievalCache:
         max_hops: int | None = None,
         force_agentic: bool = False,
         timeout_ms: int | None = None,
+        filters: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
     ) -> str:
         """Tenant/user/params scoped key — never share answers across tenants."""
         v = self.index_version.current()
         scope = json.dumps(
-            [tenant_id, user_id, max_hops, force_agentic, timeout_ms, normalize_query_key(question)]
+            [
+                tenant_id,
+                user_id,
+                max_hops,
+                force_agentic,
+                timeout_ms,
+                normalize_query_key(question),
+                _normalize_filters(filters),
+                _normalize_threshold(score_threshold),
+            ],
+            sort_keys=True,
         )
         return f"ans:v{v}:{content_hash(scope)}"
 
@@ -147,9 +186,18 @@ class RetrievalCache:
         return f"emb:{content_hash(text)}"
 
     def get_retrieval(
-        self, query: str, tools: str = "", *, tenant_id: str | None = None
+        self,
+        query: str,
+        tools: str = "",
+        *,
+        tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
     ) -> list[Candidate] | None:
-        raw = self.retrieval.get(self.retrieval_key(query, tools, tenant_id=tenant_id))
+        key = self.retrieval_key(
+            query, tools, tenant_id=tenant_id, filters=filters, score_threshold=score_threshold
+        )
+        raw = self.retrieval.get(key)
         if raw is None:
             return None
         return [Candidate.model_validate(c) for c in raw]
@@ -161,53 +209,21 @@ class RetrievalCache:
         tools: str = "",
         *,
         tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
     ) -> None:
         payload = [c.model_dump(mode="json") for c in candidates]
-        self.retrieval.set(self.retrieval_key(query, tools, tenant_id=tenant_id), payload)
-
-    def get_answer(
-        self,
-        question: str,
-        *,
-        tenant_id: str = _DEFAULT_TENANT,
-        user_id: str = _DEFAULT_USER,
-        max_hops: int | None = None,
-        force_agentic: bool = False,
-        timeout_ms: int | None = None,
-    ) -> dict[str, Any] | None:
-        return self.answers.get(
-            self.answer_key(
-                question,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                max_hops=max_hops,
-                force_agentic=force_agentic,
-                timeout_ms=timeout_ms,
-            )
+        key = self.retrieval_key(
+            query, tools, tenant_id=tenant_id, filters=filters, score_threshold=score_threshold
         )
+        self.retrieval.set(key, payload)
 
-    def set_answer(
-        self,
-        question: str,
-        chain_payload: dict[str, Any],
-        *,
-        tenant_id: str = _DEFAULT_TENANT,
-        user_id: str = _DEFAULT_USER,
-        max_hops: int | None = None,
-        force_agentic: bool = False,
-        timeout_ms: int | None = None,
-    ) -> None:
+    def get_answer(self, question: str, **kwargs: Any) -> dict[str, Any] | None:
+        return self.answers.get(self.answer_key(question, **kwargs))
+
+    def set_answer(self, question: str, chain_payload: dict[str, Any], **kwargs: Any) -> None:
         self.answers.set(
-            self.answer_key(
-                question,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                max_hops=max_hops,
-                force_agentic=force_agentic,
-                timeout_ms=timeout_ms,
-            ),
-            chain_payload,
-            ttl_seconds=self.answer_ttl_seconds,
+            self.answer_key(question, **kwargs), chain_payload, ttl_seconds=self.answer_ttl_seconds
         )
 
     def get_embedding(self, text: str) -> list[float] | None:
@@ -225,19 +241,14 @@ class RetrievalCache:
         return v
 
     def persist_cache_stats(self) -> None:
-        """Write hit/miss/size counters for ops inspection.
-
-        Renamed from ``persist_embeddings``: it never wrote embedding vectors,
-        only these counters, and had no read-back path (BL-11).
-        """
+        """Write hit/miss/size counters for ops inspection."""
         if not self.cache_dir:
             return
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        path = self.cache_dir / "cache_stats.json"
         stats = {
             "embeddings": self.embeddings.stats(),
             "retrieval": self.retrieval.stats(),
             "answers": self.answers.stats(),
             "index_version": self.index_version.current(),
         }
-        path.write_text(json.dumps(stats), encoding="utf-8")
+        (self.cache_dir / "cache_stats.json").write_text(json.dumps(stats), encoding="utf-8")

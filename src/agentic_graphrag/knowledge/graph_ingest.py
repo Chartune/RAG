@@ -23,6 +23,7 @@ from agentic_graphrag.core.events import EventBus
 from agentic_graphrag.core.ports.capabilities import EntityLister
 from agentic_graphrag.core.ports.llm import LLMClient
 from agentic_graphrag.core.ports.stores import ChunkRecord, GraphStore
+from agentic_graphrag.core.tenancy import canonical_tenant
 from agentic_graphrag.knowledge.extract_rules import extract_rules_from_chunk
 from agentic_graphrag.knowledge.incremental import IncrementalUpdater
 from agentic_graphrag.knowledge.resolution import normalize_key
@@ -131,5 +132,7 @@ class GraphIngestor:
     def _known_names(self, tenant_id: str) -> dict[str, str]:
         if not isinstance(self.graph, EntityLister):
             return {}
-        entities = self.graph.list_entities(limit=_ENTITY_SCAN_LIMIT, tenant_id=tenant_id or None)
+        entities = self.graph.list_entities(
+            limit=_ENTITY_SCAN_LIMIT, tenant_id=canonical_tenant(tenant_id)
+        )
         return {normalize_key(e.name): e.name for e in entities}

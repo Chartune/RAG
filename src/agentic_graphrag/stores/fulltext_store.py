@@ -5,9 +5,11 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from typing import Any
 
 from agentic_graphrag.core.ports.stores import ChunkRecord
 from agentic_graphrag.core.tenancy import scoped_id, tenant_matches
+from agentic_graphrag.stores.metadata_filter import metadata_matches, validate_filters
 
 _TOKEN = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
 
@@ -69,16 +71,35 @@ class BM25FulltextStore:
         self._bm25 = _SimpleBM25(self._corpus_tokens) if self._corpus_tokens else None
         return len(chunks)
 
+    def _matching_chunks(self, tenant_id: str | None, filters: dict[str, Any]) -> list[ChunkRecord]:
+        return [
+            ch
+            for ch in self._chunks
+            if tenant_matches(ch.tenant_id, tenant_id) and metadata_matches(ch.metadata, filters)
+        ]
+
     def search(
-        self, query: str, top_k: int = 10, *, tenant_id: str | None = None
+        self,
+        query: str,
+        top_k: int = 10,
+        *,
+        tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
     ) -> list[tuple[ChunkRecord, float]]:
+        validated = validate_filters(filters)
         if not self._bm25 or not self._chunks:
             return []
         tokens = tokenize(query)
         if not tokens:
             return []
-        chunks = [ch for ch in self._chunks if tenant_matches(ch.tenant_id, tenant_id)]
-        bm25 = self._bm25 if tenant_id is None else _SimpleBM25([tokenize(c.text) for c in chunks])
+        chunks = self._matching_chunks(tenant_id, validated)
+        if not chunks:
+            return []
+        bm25 = (
+            self._bm25
+            if tenant_id is None and not validated
+            else _SimpleBM25([tokenize(c.text) for c in chunks])
+        )
         scored = list(zip(chunks, bm25.get_scores(tokens), strict=True))
         ranked = sorted(scored, key=lambda row: row[1], reverse=True)[:top_k]
         return [(chunk, float(score)) for chunk, score in ranked if score > 0]

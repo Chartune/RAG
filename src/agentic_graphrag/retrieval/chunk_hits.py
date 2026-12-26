@@ -30,7 +30,7 @@ def candidates_from_chunk_hits(
                         span=chunk.text[:CITATION_SPAN_CHARS],
                     )
                 ],
-                metadata={"rank": rank},
+                metadata={**(chunk.metadata or {}), "rank": rank},
             )
         )
     return out
