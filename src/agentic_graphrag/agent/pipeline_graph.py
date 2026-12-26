@@ -18,6 +18,7 @@ from agentic_graphrag.agent.state import AgentState, initial_state
 from agentic_graphrag.core.enums import GraphStreamMode, QueryRoute
 from agentic_graphrag.core.evidence import Candidate
 from agentic_graphrag.core.reasoning import ReasoningChain
+from agentic_graphrag.core.tenancy import canonical_tenant
 
 _STREAM_MODES: list[StreamMode] = [GraphStreamMode.UPDATES.value, GraphStreamMode.VALUES.value]
 
@@ -29,14 +30,18 @@ def _initial_state(
     allow_llm: bool,
     tenant_id: str = "",
     seed_evidence: list[Candidate] | None = None,
+    filters: dict[str, Any] | None = None,
+    score_threshold: float | None = None,
 ) -> AgentState:
     """Initial agent state via the single constructor in :mod:`agent.state`."""
     return initial_state(
         question,
         chain.model_dump(),
         allow_llm=allow_llm,
-        tenant_id=tenant_id,
+        tenant_id=canonical_tenant(tenant_id),
         evidence=[c.model_dump() for c in seed_evidence or []],
+        filters=filters,
+        score_threshold=score_threshold,
     )
 
 
@@ -93,8 +98,10 @@ def _iter_agentic(
         ctx.question,
         chain,
         allow_llm=opts.allow_llm,
-        tenant_id=opts.tenant_id or "",
+        tenant_id=canonical_tenant(opts.tenant_id),
         seed_evidence=seed_evidence,
+        filters=opts.filters,
+        score_threshold=opts.score_threshold,
     )
     config = invoke_config(tid, recursion_limit=rec_limit)
     try:

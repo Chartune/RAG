@@ -114,6 +114,8 @@ def run_agentic_query(
     checkpointer: AgentCheckpointer | None = None,
     thread_id: str | None = None,
     tenant_id: str = "",
+    filters: dict[str, Any] | None = None,
+    score_threshold: float | None = None,
 ) -> ReasoningChain:
     """Run the full agentic loop; keyword args or ``options`` are equivalent."""
     opts = options or AgentRunOptions(
@@ -124,6 +126,8 @@ def run_agentic_query(
         checkpointer=checkpointer,
         thread_id=thread_id,
         tenant_id=tenant_id,
+        filters=filters,
+        score_threshold=score_threshold,
     )
     return _run_agentic(question, executor, llm, opts=opts)
 
@@ -144,6 +148,8 @@ def run_query(
     enable_triage: bool = True,
     known_entities: list[str] | None = None,
     tenant_id: str = "",
+    filters: dict[str, Any] | None = None,
+    score_threshold: float | None = None,
 ) -> ReasoningChain:
     """Entry with complexity triage (Fast Path vs Agentic, P3-PERF-01)."""
     opts = options or QueryOptions(
@@ -157,6 +163,8 @@ def run_query(
         enable_triage=enable_triage,
         known_entities=known_entities,
         tenant_id=tenant_id,
+        filters=filters,
+        score_threshold=score_threshold,
     )
     from agentic_graphrag.agent.pipeline import run_pipeline
 
@@ -213,4 +221,6 @@ def resolved_run_opts(opts: QueryOptions) -> AgentRunOptions:
         checkpointer=opts.checkpointer,
         thread_id=opts.thread_id,
         tenant_id=opts.tenant_id,
+        filters=opts.filters,
+        score_threshold=opts.score_threshold,
     )

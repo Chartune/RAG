@@ -148,19 +148,37 @@ class Executor:
         entities_hint: list[str] | None = None,
         allow_llm: bool = True,
         tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
     ) -> tuple[list[Candidate], list[ToolCallTrace]]:
-        specs = self._choose_tools(sub_question, entities_hint or [], allow_llm=allow_llm)
+        specs = _specs_with_filters(
+            self._choose_tools(sub_question, entities_hint or [], allow_llm=allow_llm),
+            filters=filters,
+            score_threshold=score_threshold,
+        )
         tools_key = ",".join(sorted(s.tool for s in specs))
         # Cache keys are tenant-scoped (BL-04), so tenant-scoped runs no longer
         # have to bypass the cache to stay isolated.
         if self.cache is not None:
-            cached = self.cache.get_retrieval(sub_question, tools_key, tenant_id=tenant_id)
+            cached = self.cache.get_retrieval(
+                sub_question,
+                tools_key,
+                tenant_id=tenant_id,
+                filters=filters,
+                score_threshold=score_threshold,
+            )
             if cached is not None:
                 return cache_hit_result(cached, tools_key)
 
         evidence, traces = run_tool_specs(self, specs, sub_question, tenant_id=tenant_id)
         fused = fuse_and_cache(
-            self, evidence, sub_question, tools_key=tools_key, tenant_id=tenant_id
+            self,
+            evidence,
+            sub_question,
+            tools_key=tools_key,
+            tenant_id=tenant_id,
+            filters=filters,
+            score_threshold=score_threshold,
         )
         return fused, traces
 
@@ -228,6 +246,32 @@ def _merge_config(
         cache=base.cache if cache is None else cache,
         reranker=base.reranker if reranker is None else reranker,
     )
+
+
+def _specs_with_filters(
+    specs: list[ToolCallSpec],
+    *,
+    filters: dict[str, Any] | None,
+    score_threshold: float | None,
+) -> list[ToolCallSpec]:
+    if not filters and score_threshold is None:
+        return specs
+    out: list[ToolCallSpec] = []
+    for spec in specs:
+        if spec.tool not in (RetrievalTool.VECTOR_SEARCH, RetrievalTool.FULLTEXT_SEARCH):
+            out.append(spec)
+            continue
+        args = dict(spec.args)
+        if filters and "filters" not in args:
+            args["filters"] = filters
+        if (
+            spec.tool == RetrievalTool.VECTOR_SEARCH
+            and score_threshold is not None
+            and "score_threshold" not in args
+        ):
+            args["score_threshold"] = score_threshold
+        out.append(spec.model_copy(update={"args": args}))
+    return out
 
 
 def _split(text: str) -> tuple[str, str]:

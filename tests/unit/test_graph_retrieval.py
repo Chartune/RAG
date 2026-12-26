@@ -411,3 +411,122 @@ def test_from_config_and_wiring_pass_relation_embed_sim(monkeypatch):
     )
     assert exec_on.graph.relation_embed_sim is not None
     assert exec_on.graph.relation_embed_sim("CEO_OF", "Who is CEO?") == 1.0
+
+
+def test_opposite_seeds_canonical_id_rrf_fuse_and_endpoint_labels():
+    from agentic_graphrag.core.evidence import rrf_fuse
+
+    triples = [
+        Triple(
+            head=EntityMention(name="Kenji Watanabe", type="Person"),
+            relation="CEO_OF",
+            tail=EntityMention(name="SiliconForge", type="Company"),
+            confidence=0.95,
+        ),
+    ]
+    ents, rels = triples_to_records(triples)
+    store = InMemoryGraphStore()
+    store.upsert_entities(ents)
+    store.upsert_relations(rels)
+    ret = GraphRetriever.from_config(store, GraphRetrievalConfig(max_neighbors_per_layer=10))
+
+    from_head = ret.neighbors("Kenji Watanabe", max_hops=1)
+    from_tail = ret.neighbors("SiliconForge", max_hops=1)
+    assert len(from_head) == 1
+    assert len(from_tail) == 1
+
+    expected_id = "nbr:kenji watanabe:CEO_OF:siliconforge"
+    assert from_head[0].id == expected_id
+    assert from_tail[0].id == expected_id
+    assert from_head[0].content == "Kenji Watanabe -[CEO_OF]-> SiliconForge (Company)"
+    assert from_tail[0].content == "Kenji Watanabe (Person) -[CEO_OF]-> SiliconForge"
+
+    fused = rrf_fuse(from_head, from_tail)
+    assert len(fused) == 1
+    assert fused[0].id == expected_id
+    assert abs(fused[0].score - (2.0 / 61.0)) < 1e-9
+
+    sub = ret.subgraph(["Kenji Watanabe", "SiliconForge"], max_hops=1)
+    assert len(sub) == 1
+    assert sub[0].id == expected_id
+
+
+def test_edge_labels_empty_type_self_loop_name_fallback_and_validity():
+    from agentic_graphrag.core.ports.stores import EntityRecord, RelationRecord
+    from agentic_graphrag.retrieval.graph import _edge_labels
+
+    rel_empty = RelationRecord(
+        id="r1",
+        type="CEO_OF",
+        head_id="e1",
+        tail_id="e2",
+        head_name="Kenji Watanabe",
+        tail_name="SiliconForge",
+        attributes={"valid_from": "2022"},
+    )
+    ent_empty = EntityRecord(id="e1", name="Kenji Watanabe", type="")
+    _, _, content_empty = _edge_labels(rel_empty, ent_empty, "SiliconForge")
+    assert "()" not in content_empty
+    assert content_empty.startswith("Kenji Watanabe -[CEO_OF]-> SiliconForge")
+    assert "2022" in content_empty
+
+    rel_loop = RelationRecord(
+        id="r2",
+        type="PARTNER_OF",
+        head_id="e2",
+        tail_id="e2",
+        head_name="SiliconForge",
+        tail_name="SiliconForge",
+    )
+    ent_loop = EntityRecord(id="e2", name="SiliconForge", type="Company")
+    _, _, content_loop = _edge_labels(rel_loop, ent_loop, "SiliconForge")
+    assert content_loop == "SiliconForge -[PARTNER_OF]-> SiliconForge (Company)"
+
+    rel_noid = RelationRecord(
+        id="r3",
+        type="CEO_OF",
+        head_id="",
+        tail_id="",
+        head_name="Kenji Watanabe",
+        tail_name="SiliconForge",
+    )
+    ent_noid = EntityRecord(id="", name="Kenji Watanabe", type="Person")
+    _, _, content_noid = _edge_labels(rel_noid, ent_noid, "SiliconForge")
+    assert content_noid == "Kenji Watanabe (Person) -[CEO_OF]-> SiliconForge"
+
+
+def test_path_candidates_rank_independent_ids_and_degenerate_fallback():
+    from agentic_graphrag.core.evidence import rrf_fuse
+    from agentic_graphrag.core.ports.stores import EntityRecord, PathRecord, RelationRecord
+    from agentic_graphrag.retrieval.graph_paths import path_candidates
+
+    n1 = EntityRecord(id="e1", name="Elena Varga", type="Person")
+    n2 = EntityRecord(id="e2", name="Apex Holdings", type="Company")
+    n3 = EntityRecord(id="e3", name="NovaTech Industries", type="Company")
+    r1 = RelationRecord(id="r1", type="CEO_OF", head_id="e1", tail_id="e2")
+    r2 = RelationRecord(id="r2", type="PARENT_OF", head_id="e2", tail_id="e3")
+    p_main = PathRecord(nodes=[n1, n2, n3], relations=[r1, r2], length=2)
+    p_other = PathRecord(nodes=[n1, n2], relations=[r1], length=1)
+
+    cands_a = path_candidates([(0.9, p_main, "main"), (0.5, p_other, "other")], "Elena", "NovaTech")
+    cands_b = path_candidates([(0.9, p_other, "other"), (0.5, p_main, "main")], "Elena", "NovaTech")
+    assert cands_a[0].id == "path:elena varga|CEO_OF|apex holdings|PARENT_OF|novatech industries"
+    assert cands_a[0].id == cands_b[1].id
+
+    fused = rrf_fuse(cands_a, cands_b)
+    assert len(fused) == 2
+
+    empty_path = PathRecord(nodes=[], relations=[], length=0)
+    fallback = path_candidates([(0.1, empty_path, "")], "Elena Varga", "NovaTech")
+    assert fallback[0].id == "path:elena varga:novatech:0"
+
+
+def test_content_aligns_and_parse_edges_match_head_typed_reverse_edges():
+    from agentic_graphrag.generation.offline_answer import _content_aligns
+    from agentic_graphrag.generation.offline_edges import parse_edges
+
+    reverse_edge = "Kenji Watanabe (Person) -[CEO_OF]-> SiliconForge"
+    assert _content_aligns("who is kenji watanabe?", reverse_edge)
+    assert _content_aligns("who leads siliconforge?", reverse_edge)
+    assert not _content_aligns("who leads unrelated corp?", reverse_edge)
+    assert parse_edges([reverse_edge]) == [("Kenji Watanabe", "CEO_OF", "SiliconForge")]

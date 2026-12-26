@@ -199,3 +199,31 @@ def path_signature(nodes: list[EntityRecord], rels: list[RelationRecord]) -> str
 
 def normalize_name(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
+
+
+def is_head_entity(rel: RelationRecord, ent: EntityRecord, ends: tuple[str, str]) -> bool:
+    """True when ``ent`` is the head (and not also the tail) of ``rel``."""
+    if ent.id and ent.id in (rel.head_id, rel.tail_id):
+        return ent.id == rel.head_id and ent.id != rel.tail_id
+    ent_norm = normalize_name(ent.name)
+    return bool(ent_norm) and ent_norm == normalize_name(ends[0]) != normalize_name(ends[1])
+
+
+def select_with_bridges(
+    kept: list[tuple[float, RelationRecord, EntityRecord]],
+    pruned: list[tuple[float, RelationRecord, EntityRecord]],
+    *,
+    cap: int,
+    bridge_quota: int,
+    keep_bridges: bool,
+) -> list[tuple[float, RelationRecord, EntityRecord]]:
+    """Select up to ``cap`` edges, reserving up to ``bridge_quota`` pruned bridges."""
+    quota = max(0, min(bridge_quota, cap))
+    kept.sort(key=lambda t: (-t[0], t[1].type, t[2].name))
+    pruned.sort(key=lambda t: (-t[0], t[1].type, t[2].name))
+    if not kept:
+        return pruned[:quota]
+    if not (keep_bridges and pruned and quota > 0):
+        return kept[:cap]
+    bridges = pruned[:quota]
+    return kept[: max(0, cap - len(bridges))] + bridges

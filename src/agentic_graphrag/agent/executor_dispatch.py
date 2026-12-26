@@ -62,6 +62,8 @@ def fuse_and_cache(
     *,
     tools_key: str,
     tenant_id: str | None = None,
+    filters: dict[str, Any] | None = None,
+    score_threshold: float | None = None,
 ) -> list[Candidate]:
     fused = fuse_candidates(
         *evidence,
@@ -72,22 +74,27 @@ def fuse_and_cache(
         reranker=executor.reranker,
     )
     if executor.cache is not None:
-        executor.cache.set_retrieval(sub_question, fused, tools_key, tenant_id=tenant_id)
+        executor.cache.set_retrieval(
+            sub_question,
+            fused,
+            tools_key,
+            tenant_id=tenant_id,
+            filters=filters,
+            score_threshold=score_threshold,
+        )
     return fused
 
 
 def cache_hit_result(
     cached: list[Candidate], tools_key: str
 ) -> tuple[list[Candidate], list[ToolCallTrace]]:
-    traces = [
-        ToolCallTrace(
-            tool=RetrievalTool.CACHE,
-            reason="retrieval cache hit",
-            args={"tools": tools_key},
-            hits=[h.id for h in cached[:HIT_ID_PREVIEW]],
-        )
-    ]
-    return cached, traces
+    trace = ToolCallTrace(
+        tool=RetrievalTool.CACHE,
+        reason="retrieval cache hit",
+        args={"tools": tools_key},
+        hits=[h.id for h in cached[:HIT_ID_PREVIEW]],
+    )
+    return cached, [trace]
 
 
 def handle_graph_neighbors(
@@ -161,9 +168,13 @@ def handle_vector_search(
 ) -> list[Candidate]:
     if executor.vector is None:
         return []
-    options = (
-        {ToolArgument.TOP_K: int(args[ToolArgument.TOP_K])} if ToolArgument.TOP_K in args else {}
-    )
+    options: dict[str, Any] = {}
+    if ToolArgument.TOP_K in args:
+        options[ToolArgument.TOP_K] = int(args[ToolArgument.TOP_K])
+    if args.get(ToolArgument.FILTERS) is not None:
+        options[ToolArgument.FILTERS] = args[ToolArgument.FILTERS]
+    if args.get(ToolArgument.SCORE_THRESHOLD) is not None:
+        options[ToolArgument.SCORE_THRESHOLD] = args[ToolArgument.SCORE_THRESHOLD]
     return executor.vector.search(
         str(args.get(ToolArgument.QUERY) or sub_question), tenant_id=tenant_id, **options
     )
@@ -178,8 +189,10 @@ def handle_fulltext_search(
 ) -> list[Candidate]:
     if executor.fulltext is None:
         return []
+    filters = args.get(ToolArgument.FILTERS)
+    options = {ToolArgument.FILTERS: filters} if filters is not None else {}
     return executor.fulltext.search(
-        str(args.get(ToolArgument.QUERY) or sub_question), tenant_id=tenant_id
+        str(args.get(ToolArgument.QUERY) or sub_question), tenant_id=tenant_id, **options
     )
 
 
@@ -229,12 +242,7 @@ def _collect_parallel(
     tenant_id: str | None = None,
 ) -> tuple[list[list[Candidate]], list[ToolCallTrace]]:
     rows = _run_parallel(executor, specs, sub_question, tenant_id=tenant_id)
-    evidence: list[list[Candidate]] = []
-    traces: list[ToolCallTrace] = []
-    for spec, hits, err in rows:
-        evidence.append(hits)
-        traces.append(_trace_for(spec, hits, err))
-    return evidence, traces
+    return [hits for _, hits, _ in rows], [_trace_for(spec, hits, err) for spec, hits, err in rows]
 
 
 def _run_parallel(
@@ -245,18 +253,12 @@ def _run_parallel(
     tenant_id: str | None = None,
 ) -> list[tuple[ToolCallSpec, list[Candidate], str | None]]:
     out: list[tuple[ToolCallSpec, list[Candidate], str | None]] = []
-    workers = min(MAX_PARALLEL_WORKERS, len(specs))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_WORKERS, len(specs))) as pool:
         futs = {
             pool.submit(
-                dispatch,
-                executor,
-                spec.tool,
-                spec.args,
-                sub_question=sub_question,
-                tenant_id=tenant_id,
-            ): spec
-            for spec in specs
+                dispatch, executor, s.tool, s.args, sub_question=sub_question, tenant_id=tenant_id
+            ): s
+            for s in specs
         }
         for fut in as_completed(futs):
             spec = futs[fut]
@@ -277,21 +279,18 @@ def _safe_dispatch(
     tenant_id: str | None = None,
 ) -> tuple[list[Candidate], str | None]:
     try:
-        hits = dispatch(
-            executor, spec.tool, spec.args, sub_question=sub_question, tenant_id=tenant_id
+        return (
+            dispatch(
+                executor, spec.tool, spec.args, sub_question=sub_question, tenant_id=tenant_id
+            ),
+            None,
         )
-        return hits, None
     except Exception as exc:  # noqa: BLE001 — channel failure degrades
         return [], type(exc).__name__
 
 
 def _trace_for(spec: ToolCallSpec, hits: list[Candidate], err: str | None) -> ToolCallTrace:
-    reason = spec.reason
-    if err:
-        reason = f"{spec.reason} (degraded: {err})"
+    reason = f"{spec.reason} (degraded: {err})" if err else spec.reason
     return ToolCallTrace(
-        tool=spec.tool,
-        reason=reason,
-        args=spec.args,
-        hits=[h.id for h in hits[:HIT_ID_PREVIEW]],
+        tool=spec.tool, reason=reason, args=spec.args, hits=[h.id for h in hits[:HIT_ID_PREVIEW]]
     )

@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from agentic_graphrag.app.contracts import QueryRequest, QueryResultData
 from agentic_graphrag.core.reasoning import QueryStatus, ReasoningChain
 
 if TYPE_CHECKING:
     from agentic_graphrag.app.query_service import QueryService
+
+
+def _req_filters(req: QueryRequest) -> dict[str, Any] | None:
+    val = getattr(req, "filters", None)
+    return val if isinstance(val, dict) else None
+
+
+def _req_threshold(req: QueryRequest) -> float | None:
+    val = getattr(req, "score_threshold", None)
+    return float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else None
 
 
 def _try_answer_cache(
@@ -27,6 +37,8 @@ def _try_answer_cache(
         max_hops=req.max_hops,
         force_agentic=req.force_agentic,
         timeout_ms=req.timeout_ms,
+        filters=_req_filters(req),
+        score_threshold=_req_threshold(req),
     )
     if hit is None:
         return None
@@ -73,6 +85,8 @@ def _maybe_cache_answer(
             max_hops=req.max_hops,
             force_agentic=req.force_agentic,
             timeout_ms=req.timeout_ms,
+            filters=_req_filters(req),
+            score_threshold=_req_threshold(req),
         )
     except Exception:
         pass

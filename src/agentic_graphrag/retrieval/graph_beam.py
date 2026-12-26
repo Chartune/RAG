@@ -13,6 +13,7 @@ from agentic_graphrag.retrieval.graph_relation import (
     normalize_name,
     path_signature,
     relation_relevance,
+    select_with_bridges,
 )
 
 __all__ = [
@@ -73,31 +74,56 @@ class BeamExpander:
         keep_bridges: bool = True,
     ) -> list[tuple[float, RelationRecord, EntityRecord]]:
         """1-hop edges from store, scored and pruned."""
-        fetch_limit = max(self.cfg.max_neighbors_per_layer * 2, self.cfg.beam_width * 2)
-        # Soft filter: pass preferred when high-degree risk; else fetch all and score
-        hard_types = preferred_relations
+        fetch_limit = max(
+            self.cfg.max_neighbors_per_layer * 2,
+            self.cfg.beam_width * 2,
+            self.cfg.high_degree_threshold + 1,
+        )
         rows = self.store.neighbors(
             entity_name,
             max_hops=1,
-            relation_types=hard_types if self.looks_high_degree(entity_name) else None,
+            relation_types=None,
             limit=fetch_limit,
             tenant_id=tenant_id,
         )
-        # If hard filter yielded nothing, retry unfiltered
-        if hard_types and not rows:
-            rows = self.store.neighbors(
-                entity_name,
-                max_hops=1,
-                relation_types=None,
-                limit=fetch_limit,
-                tenant_id=tenant_id,
-            )
-
+        rows = self._apply_high_degree_filter(
+            entity_name,
+            rows,
+            preferred_relations=preferred_relations,
+            fetch_limit=fetch_limit,
+            tenant_id=tenant_id,
+        )
         scored = self._score_rows(
             rows, preferred_relations, sub_question, keep_bridges=keep_bridges
         )
         scored.sort(key=lambda t: (-t[0], t[1].type, t[2].name))
         return scored[: self.cfg.max_neighbors_per_layer]
+
+    def _apply_high_degree_filter(
+        self,
+        entity_name: str,
+        rows: list[tuple[RelationRecord, EntityRecord]],
+        *,
+        preferred_relations: list[str] | None,
+        fetch_limit: int,
+        tenant_id: str | None,
+    ) -> list[tuple[RelationRecord, EntityRecord]]:
+        if not preferred_relations or len(rows) <= self.cfg.high_degree_threshold:
+            return rows
+        pref = {r.upper() for r in preferred_relations}
+        matched = [row for row in rows if row[0].type.upper() in pref]
+        if matched:
+            return matched
+        if len(rows) < fetch_limit:
+            return rows
+        targeted = self.store.neighbors(
+            entity_name,
+            max_hops=1,
+            relation_types=preferred_relations,
+            limit=fetch_limit,
+            tenant_id=tenant_id,
+        )
+        return targeted or rows
 
     def _score_rows(
         self,
@@ -107,42 +133,23 @@ class BeamExpander:
         *,
         keep_bridges: bool = True,
     ) -> list[tuple[float, RelationRecord, EntityRecord]]:
-        """Score edges; prune low-relevance non-preferred ones while reserving bridges.
-
-        Reserves up to ``bridge_edges_per_layer`` top pruned edges on multi-hop
-        expansion layers even when ``kept`` is non-empty, while keeping total
-        layer fan-out bounded by ``max_neighbors_per_layer``.
-        """
+        """Score edges; prune low-relevance non-preferred ones while reserving bridges."""
         pref = {r.upper() for r in (preferred_relations or ())}
         kept: list[tuple[float, RelationRecord, EntityRecord]] = []
         pruned: list[tuple[float, RelationRecord, EntityRecord]] = []
         for rel, ent in rows:
             sc = edge_score(rel, sub_question, embed_sim=self._embed_sim(rel.type, sub_question))
             is_low = bool(pref) and rel.type.upper() not in pref
-            if is_low and sc < self.cfg.relation_relevance_threshold:
-                pruned.append((sc, rel, ent))
-            else:
-                kept.append((sc, rel, ent))
-        return self._select_with_bridges(kept, pruned, keep_bridges=keep_bridges)
-
-    def _select_with_bridges(
-        self,
-        kept: list[tuple[float, RelationRecord, EntityRecord]],
-        pruned: list[tuple[float, RelationRecord, EntityRecord]],
-        *,
-        keep_bridges: bool,
-    ) -> list[tuple[float, RelationRecord, EntityRecord]]:
-        cap = self.cfg.max_neighbors_per_layer
-        quota = max(0, min(self.cfg.bridge_edges_per_layer, cap))
-        kept.sort(key=lambda t: (-t[0], t[1].type, t[2].name))
-        pruned.sort(key=lambda t: (-t[0], t[1].type, t[2].name))
-        if not kept:
-            return pruned[:quota]
-        if not (keep_bridges and pruned and quota > 0):
-            return kept[:cap]
-        bridges = pruned[:quota]
-        kept_cap = max(0, cap - len(bridges))
-        return kept[:kept_cap] + bridges
+            (pruned if is_low and sc < self.cfg.relation_relevance_threshold else kept).append(
+                (sc, rel, ent)
+            )
+        return select_with_bridges(
+            kept,
+            pruned,
+            cap=self.cfg.max_neighbors_per_layer,
+            bridge_quota=self.cfg.bridge_edges_per_layer,
+            keep_bridges=keep_bridges,
+        )
 
     def _embed_sim(self, relation_type: str, sub_question: str | None) -> float | None:
         scorer = self.cfg.relation_embed_sim
@@ -153,12 +160,13 @@ class BeamExpander:
         except Exception:  # noqa: BLE001 — never break retrieval on embed failure
             return None
 
-    def looks_high_degree(self, entity_name: str) -> bool:
+    def looks_high_degree(self, entity_name: str, *, tenant_id: str | None = None) -> bool:
         rows = self.store.neighbors(
             entity_name,
             max_hops=1,
             relation_types=None,
             limit=self.cfg.high_degree_threshold + 1,
+            tenant_id=tenant_id,
         )
         return len(rows) > self.cfg.high_degree_threshold
 
@@ -188,7 +196,7 @@ class BeamExpander:
             if not nxt:
                 break
             nxt.sort(key=lambda b: (-b.score, b.node_name))
-            beams = nxt[: self.cfg.beam_width]
+            beams = _dedup_beam_layer(nxt)[: self.cfg.beam_width]
             all_frontier.extend(beams)
         return all_frontier
 
@@ -267,9 +275,7 @@ class BeamExpander:
         )
         seen: set[str] = set()
         for item in beams:
-            if normalize_name(item.node_name) != target_key:
-                continue
-            if not item.rels:
+            if not item.rels or normalize_name(item.node_name) != target_key:
                 continue
             sig = path_signature(item.nodes, item.rels)
             if sig in seen:
@@ -277,11 +283,16 @@ class BeamExpander:
             seen.add(sig)
             found.append(
                 PathRecord(
-                    nodes=item.nodes,
-                    relations=item.rels,
-                    length=len(item.rels),
-                    score=item.score,
+                    nodes=item.nodes, relations=item.rels, length=len(item.rels), score=item.score
                 )
             )
         found.sort(key=lambda p: (-p.score, p.length))
         return found[: self.cfg.max_paths]
+
+
+def _dedup_beam_layer(items: list[BeamItem]) -> list[BeamItem]:
+    """Keep the highest-scoring beam entry per normalized node_name."""
+    seen: dict[str, BeamItem] = {}
+    for item in items:
+        seen.setdefault(normalize_name(item.node_name), item)
+    return list(seen.values())

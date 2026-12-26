@@ -170,6 +170,8 @@ def stream_cache_hit_events(
         max_hops=req.max_hops,
         force_agentic=req.force_agentic,
         timeout_ms=req.timeout_ms,
+        filters=req.filters,
+        score_threshold=req.score_threshold,
     )
     if hit is None:
         return None

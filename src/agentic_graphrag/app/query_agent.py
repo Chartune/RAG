@@ -100,6 +100,8 @@ def run_agent(
                 enable_triage=svc.enable_triage and not req.force_agentic,
                 known_entities=executor.known_entities,
                 tenant_id=tenant_id,
+                filters=req.filters,
+                score_threshold=req.score_threshold,
             )
     except BudgetExceeded as exc:
         raise budget_error_factory(exc) from exc
