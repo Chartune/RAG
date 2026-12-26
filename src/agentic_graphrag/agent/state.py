@@ -30,6 +30,8 @@ class AgentState(TypedDict, total=False):
     guardrail_status: str
     allow_llm: bool
     tenant_id: str
+    filters: dict[str, Any] | None
+    score_threshold: float | None
     dropped_sub_questions: list[str]
     prefetched: dict[str, Any]
     # Structured "missing evidence" signal from the answer node (refactor §1.5).
@@ -54,6 +56,8 @@ def initial_state(
     allow_llm: bool,
     tenant_id: str = "",
     evidence: list[dict[str, Any]] | None = None,
+    filters: dict[str, Any] | None = None,
+    score_threshold: float | None = None,
 ) -> AgentState:
     """Build the initial state. ``tenant_id`` MUST be set: omitting it made runs
     retrieve with ``tenant_id=None`` ("no filter") → cross-tenant leak (BL-04)."""
@@ -68,5 +72,7 @@ def initial_state(
         done=False,
         allow_llm=allow_llm,
         tenant_id=tenant_id,
+        filters=filters,
+        score_threshold=score_threshold,
         answer_retries=0,
     )

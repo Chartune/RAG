@@ -27,6 +27,7 @@ from agentic_graphrag.app.wiring import (
 )
 from agentic_graphrag.core.constants import MILLISECONDS_PER_SECOND
 from agentic_graphrag.core.reasoning import ReasoningChain
+from agentic_graphrag.core.tenancy import canonical_tenant
 from agentic_graphrag.governance import audit_events
 from agentic_graphrag.governance.budget import BudgetExceeded
 from agentic_graphrag.observability.logging_setup import request_id_var
@@ -191,7 +192,7 @@ def _invoke_agent(
         settings=svc.settings,
         allow_llm=svc.allow_llm,
         known_entities=tenant_entities(svc, tenant_id),
-        tenant_id=tenant_id or None,
+        tenant_id=canonical_tenant(tenant_id),
         retrieval_cache=svc.retrieval_cache,
         enable_cache=svc.enable_cache,
     )

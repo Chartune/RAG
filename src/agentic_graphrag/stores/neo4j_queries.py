@@ -10,7 +10,8 @@ def tenant_predicate(alias: str) -> str:
     """Only internal Cypher aliases are interpolated; the tenant is a parameter."""
     return (
         f"($tenant_id IS NULL OR coalesce({alias}.tenant_id, '') = $tenant_id "
-        f"OR ($tenant_id IN ['default', ''] AND coalesce({alias}.tenant_id, '') = ''))"
+        f"OR ($tenant_id IN ['default', ''] "
+        f"AND coalesce({alias}.tenant_id, '') IN ['default', '']))"
     )
 
 

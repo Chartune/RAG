@@ -71,29 +71,54 @@ class BeamExpander:
         tenant_id: str | None = None,
     ) -> list[tuple[float, RelationRecord, EntityRecord]]:
         """1-hop edges from store, scored and pruned."""
-        fetch_limit = max(self.cfg.max_neighbors_per_layer * 2, self.cfg.beam_width * 2)
-        # Soft filter: pass preferred when high-degree risk; else fetch all and score
-        hard_types = preferred_relations
+        fetch_limit = max(
+            self.cfg.max_neighbors_per_layer * 2,
+            self.cfg.beam_width * 2,
+            self.cfg.high_degree_threshold + 1,
+        )
         rows = self.store.neighbors(
             entity_name,
             max_hops=1,
-            relation_types=hard_types if self.looks_high_degree(entity_name) else None,
+            relation_types=None,
             limit=fetch_limit,
             tenant_id=tenant_id,
         )
-        # If hard filter yielded nothing, retry unfiltered
-        if hard_types and not rows:
-            rows = self.store.neighbors(
-                entity_name,
-                max_hops=1,
-                relation_types=None,
-                limit=fetch_limit,
-                tenant_id=tenant_id,
-            )
-
+        rows = self._apply_high_degree_filter(
+            entity_name,
+            rows,
+            preferred_relations=preferred_relations,
+            fetch_limit=fetch_limit,
+            tenant_id=tenant_id,
+        )
         scored = self._score_rows(rows, preferred_relations, sub_question)
         scored.sort(key=lambda t: (-t[0], t[1].type, t[2].name))
         return scored[: self.cfg.max_neighbors_per_layer]
+
+    def _apply_high_degree_filter(
+        self,
+        entity_name: str,
+        rows: list[tuple[RelationRecord, EntityRecord]],
+        *,
+        preferred_relations: list[str] | None,
+        fetch_limit: int,
+        tenant_id: str | None,
+    ) -> list[tuple[RelationRecord, EntityRecord]]:
+        if not preferred_relations or len(rows) <= self.cfg.high_degree_threshold:
+            return rows
+        pref = {r.upper() for r in preferred_relations}
+        matched = [row for row in rows if row[0].type.upper() in pref]
+        if matched:
+            return matched
+        if len(rows) < fetch_limit:
+            return rows
+        targeted = self.store.neighbors(
+            entity_name,
+            max_hops=1,
+            relation_types=preferred_relations,
+            limit=fetch_limit,
+            tenant_id=tenant_id,
+        )
+        return targeted or rows
 
     def _score_rows(
         self,
@@ -132,12 +157,13 @@ class BeamExpander:
         except Exception:  # noqa: BLE001 — never break retrieval on embed failure
             return None
 
-    def looks_high_degree(self, entity_name: str) -> bool:
+    def looks_high_degree(self, entity_name: str, *, tenant_id: str | None = None) -> bool:
         rows = self.store.neighbors(
             entity_name,
             max_hops=1,
             relation_types=None,
             limit=self.cfg.high_degree_threshold + 1,
+            tenant_id=tenant_id,
         )
         return len(rows) > self.cfg.high_degree_threshold
 
@@ -160,7 +186,7 @@ class BeamExpander:
             if not nxt:
                 break
             nxt.sort(key=lambda b: (-b.score, b.node_name))
-            beams = nxt[: self.cfg.beam_width]
+            beams = _dedup_beam_layer(nxt)[: self.cfg.beam_width]
             all_frontier.extend(beams)
         return all_frontier
 
@@ -248,3 +274,16 @@ class BeamExpander:
             )
         found.sort(key=lambda p: (-p.score, p.length))
         return found[: self.cfg.max_paths]
+
+
+def _dedup_beam_layer(items: list[BeamItem]) -> list[BeamItem]:
+    """Keep the highest-scoring beam entry per normalized node_name."""
+    seen: set[str] = set()
+    unique: list[BeamItem] = []
+    for item in items:
+        key = normalize_name(item.node_name)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique

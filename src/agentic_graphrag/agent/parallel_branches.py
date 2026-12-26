@@ -22,6 +22,7 @@ from agentic_graphrag.agent.entities import extract_entity_mentions
 from agentic_graphrag.agent.planner import SubQuestion
 from agentic_graphrag.core.evidence import Candidate
 from agentic_graphrag.core.reasoning import ToolCallTrace
+from agentic_graphrag.core.tenancy import canonical_tenant
 
 if TYPE_CHECKING:
     from agentic_graphrag.agent.executor import Executor
@@ -40,6 +41,8 @@ class BranchRun:
     hints_for: Callable[[str], list[str]]
     allow_llm: bool
     tenant_id: str | None
+    filters: dict[str, Any] | None = None
+    score_threshold: float | None = None
 
 
 def is_prefetched(state: Mapping[str, Any], sq_id: str) -> bool:
@@ -84,12 +87,16 @@ def retrieve_group(
 
 
 def _run_one(executor: Executor, text: str, run: BranchRun) -> Retrieved:
-    return executor.run(
-        text,
-        entities_hint=run.hints_for(text),
-        allow_llm=run.allow_llm,
-        tenant_id=run.tenant_id,
-    )
+    kwargs: dict[str, Any] = {
+        "entities_hint": run.hints_for(text),
+        "allow_llm": run.allow_llm,
+        "tenant_id": run.tenant_id,
+    }
+    if run.filters is not None:
+        kwargs["filters"] = run.filters
+    if run.score_threshold is not None:
+        kwargs["score_threshold"] = run.score_threshold
+    return executor.run(text, **kwargs)
 
 
 def park(store: dict[str, Any], results: dict[str, Retrieved]) -> dict[str, Any]:
@@ -128,7 +135,9 @@ def retrieve_for_node(ctx: ExecutorNodeCtx) -> tuple[Retrieved, dict[str, Any], 
     run = BranchRun(
         hints_for=lambda text: hints_for(ctx, text),
         allow_llm=bool(ctx.state.get("allow_llm", True)) and ctx.llm is not None,
-        tenant_id=ctx.state.get("tenant_id") or None,
+        tenant_id=canonical_tenant(ctx.state.get("tenant_id")),
+        filters=ctx.state.get("filters"),
+        score_threshold=ctx.state.get("score_threshold"),
     )
     results = retrieve_group(ctx.executor, jobs, run)
     current = results.pop(ctx.sq.id)
