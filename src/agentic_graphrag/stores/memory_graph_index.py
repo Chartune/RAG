@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from agentic_graphrag.core.ports.stores import EntityRecord
-from agentic_graphrag.core.tenancy import DEFAULT_TENANT
+from agentic_graphrag.core.tenancy import canonical_tenant
 
 TenantBuckets = dict[str, dict[str, list[EntityRecord]]]
 
@@ -30,7 +30,7 @@ def build_entity_index(entities: Iterable[EntityRecord]) -> EntityNameIndex:
     """Build a fresh per-tenant canonical + alias index from entity records."""
     index = EntityNameIndex()
     for entity in entities:
-        tenant = entity.tenant_id or DEFAULT_TENANT
+        tenant = canonical_tenant(entity.tenant_id)
         canonical_key = normalize_entity_name(entity.name)
         if canonical_key:
             index.canonical.setdefault(tenant, {}).setdefault(canonical_key, []).append(entity)
@@ -75,7 +75,7 @@ def _find_in_buckets(
     tenant_id: str | None,
 ) -> EntityRecord | None:
     if tenant_id is not None:
-        tenant_map = buckets.get(tenant_id or DEFAULT_TENANT)
+        tenant_map = buckets.get(canonical_tenant(tenant_id))
         return _first_matching(tenant_map.get(target, ()) if tenant_map else (), entity_type)
     for tenant_map in buckets.values():
         hit = _first_matching(tenant_map.get(target, ()), entity_type)

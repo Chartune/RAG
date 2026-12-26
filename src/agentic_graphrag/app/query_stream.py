@@ -34,6 +34,7 @@ from agentic_graphrag.app.wiring import (
     stream_cache_hit_events,
 )
 from agentic_graphrag.core.reasoning import ReasoningChain
+from agentic_graphrag.core.tenancy import canonical_tenant
 from agentic_graphrag.governance.budget import BudgetExceeded
 from agentic_graphrag.observability.logging_setup import request_id_var
 from agentic_graphrag.observability.trace import get_tracer, span
@@ -144,7 +145,7 @@ def _build_stream_deps(
         settings=svc.settings,
         allow_llm=svc.allow_llm,
         known_entities=tenant_entities(svc, tenant_id),
-        tenant_id=tenant_id or None,
+        tenant_id=canonical_tenant(tenant_id),
         retrieval_cache=svc.retrieval_cache,
         enable_cache=svc.enable_cache,
     )
@@ -158,7 +159,9 @@ def _build_stream_deps(
         force_agentic=req.force_agentic,
         enable_triage=svc.enable_triage and not req.force_agentic,
         known_entities=executor.known_entities,
-        tenant_id=tenant_id,
+        tenant_id=canonical_tenant(tenant_id),
+        filters=req.filters,
+        score_threshold=req.score_threshold,
     )
     return executor, llm, opts
 

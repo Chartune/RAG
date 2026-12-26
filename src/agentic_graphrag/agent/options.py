@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from agentic_graphrag.agent.graph_types import AgentCheckpointer
 from agentic_graphrag.core.enums import CriticMode
@@ -37,6 +37,8 @@ class AgentRunOptions:
     checkpointer: AgentCheckpointer | None = None
     thread_id: str | None = None
     tenant_id: str = ""
+    filters: dict[str, Any] | None = None
+    score_threshold: float | None = None
 
 
 @dataclass(frozen=True)

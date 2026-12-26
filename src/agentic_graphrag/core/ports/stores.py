@@ -127,6 +127,8 @@ class VectorStore(Protocol):
         top_k: int = 10,
         *,
         tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
     ) -> list[tuple[ChunkRecord, float]]: ...
 
     def clear(self) -> None: ...
@@ -141,7 +143,12 @@ class FulltextStore(Protocol):
     def index(self, chunks: list[ChunkRecord]) -> int: ...
 
     def search(
-        self, query: str, top_k: int = 10, *, tenant_id: str | None = None
+        self,
+        query: str,
+        top_k: int = 10,
+        *,
+        tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
     ) -> list[tuple[ChunkRecord, float]]: ...
 
     def clear(self) -> None: ...

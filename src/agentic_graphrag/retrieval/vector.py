@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from agentic_graphrag.core.evidence import Candidate, CandidateSource
 from agentic_graphrag.core.ports.llm import LLMClient
 from agentic_graphrag.core.ports.stores import VectorStore
@@ -15,9 +17,21 @@ class VectorRetriever:
         self.top_k = top_k
 
     def search(
-        self, query: str, top_k: int | None = None, *, tenant_id: str | None = None
+        self,
+        query: str,
+        top_k: int | None = None,
+        *,
+        tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
     ) -> list[Candidate]:
         k = top_k or self.top_k
         vector = self.llm.embed(query)
-        hits = self.store.search(vector, top_k=k, tenant_id=tenant_id)
+        hits = self.store.search(
+            vector,
+            top_k=k,
+            tenant_id=tenant_id,
+            filters=filters,
+            score_threshold=score_threshold,
+        )
         return candidates_from_chunk_hits(hits, source=CandidateSource.VECTOR_CHUNK)

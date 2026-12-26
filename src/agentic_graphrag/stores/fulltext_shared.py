@@ -17,6 +17,7 @@ import logging
 import os
 import threading
 from pathlib import Path
+from typing import Any
 
 from agentic_graphrag.core.ports.stores import ChunkRecord
 from agentic_graphrag.stores.fulltext_store import BM25FulltextStore
@@ -69,11 +70,16 @@ class SharedFileBM25Store:
             return n
 
     def search(
-        self, query: str, top_k: int = 10, *, tenant_id: str | None = None
+        self,
+        query: str,
+        top_k: int = 10,
+        *,
+        tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
     ) -> list[tuple[ChunkRecord, float]]:
         with self._lock:
             self._refresh()
-            return self._inner.search(query, top_k, tenant_id=tenant_id)
+            return self._inner.search(query, top_k, tenant_id=tenant_id, filters=filters)
 
     def clear(self) -> None:
         with self._lock:

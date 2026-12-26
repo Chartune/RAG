@@ -26,6 +26,8 @@ def run_fast_path(
     budget: BudgetTracker | None = None,
     triage_meta: dict[str, Any] | None = None,
     tenant_id: str | None = None,
+    filters: dict[str, Any] | None = None,
+    score_threshold: float | None = None,
 ) -> ReasoningChain:
     """Single-hop retrieval + generation without Planner/Critic loop."""
     chain, _ = run_fast_path_with_evidence(
@@ -36,6 +38,8 @@ def run_fast_path(
         budget=budget,
         triage_meta=triage_meta,
         tenant_id=tenant_id,
+        filters=filters,
+        score_threshold=score_threshold,
     )
     return chain
 
@@ -49,11 +53,18 @@ def run_fast_path_with_evidence(
     budget: BudgetTracker | None = None,
     triage_meta: dict[str, Any] | None = None,
     tenant_id: str | None = None,
+    filters: dict[str, Any] | None = None,
+    score_threshold: float | None = None,
 ) -> tuple[ReasoningChain, list[Candidate]]:
     """Fast path that also returns its evidence (inherited on escalation)."""
     t0 = time.perf_counter()
     chain = _new_chain(question, triage_meta)
-    candidates, traces = executor.run(question, allow_llm=False, tenant_id=tenant_id)
+    run_kwargs: dict[str, Any] = {"allow_llm": False, "tenant_id": tenant_id}
+    if filters is not None:
+        run_kwargs["filters"] = filters
+    if score_threshold is not None:
+        run_kwargs["score_threshold"] = score_threshold
+    candidates, traces = executor.run(question, **run_kwargs)
     chain.steps.append(_fast_step(question, candidates, traces))
     chain = generate_answer(
         chain,

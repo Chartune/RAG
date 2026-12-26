@@ -251,7 +251,7 @@ def should_escalate_fast_path(
     answer_status: str | None = None,
 ) -> bool:
     """One-shot escalate Fast Path → Agentic when evidence is weak (FR-AG-01)."""
-    if answer_status in _WEAK_ANSWER_STATUSES and evidence_count < _ESCALATE_MIN_EVIDENCE:
+    if answer_status in _WEAK_ANSWER_STATUSES:
         return True
     if evidence_count == 0:
         return True

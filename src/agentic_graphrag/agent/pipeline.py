@@ -35,6 +35,7 @@ from agentic_graphrag.agent.triage import Route, TriageResult, triage
 from agentic_graphrag.core.evidence import Candidate
 from agentic_graphrag.core.ports.llm import LLMClient
 from agentic_graphrag.core.reasoning import ReasoningChain
+from agentic_graphrag.core.tenancy import canonical_tenant
 from agentic_graphrag.prompts import prompt_versions, reset_prompt_versions
 
 # Re-export SSE event names for callers that import from this module.
@@ -252,7 +253,9 @@ def _iter_fast_or_escalate(
         allow_llm=ctx.run_opts.allow_llm,
         budget=ctx.run_opts.budget,
         triage_meta=triage_meta,
-        tenant_id=ctx.run_opts.tenant_id or None,
+        tenant_id=canonical_tenant(ctx.run_opts.tenant_id),
+        filters=ctx.run_opts.filters,
+        score_threshold=ctx.run_opts.score_threshold,
     )
     if not should_escalate_chain(chain):
         yield from _emit_steps_then_chain(chain)
