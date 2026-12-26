@@ -13,6 +13,11 @@ from agentic_graphrag.core.ports.capabilities import (
 )
 from agentic_graphrag.core.ports.stores import EntityRecord, PathRecord, RelationRecord
 from agentic_graphrag.core.tenancy import tenant_matches as _tenant_matches
+from agentic_graphrag.stores.memory_graph_index import (
+    EntityNameIndex,
+    build_entity_index,
+    lookup_entity,
+)
 
 
 class InMemoryGraphStore(EntityLister, RelationLister, RelationDeletion, EntityMutation):
@@ -21,15 +26,19 @@ class InMemoryGraphStore(EntityLister, RelationLister, RelationDeletion, EntityM
         self._relations: dict[str, RelationRecord] = {}
         # Lazy endpoint-name → relation keys index; None = stale (any mutation).
         self._by_name: dict[str, list[str]] | None = None
+        # Lazy per-tenant canonical/alias → entities index; None = stale.
+        self._entity_index: EntityNameIndex | None = None
 
     def clear(self) -> None:
         self._entities.clear()
         self._relations.clear()
         self._by_name = None
+        self._entity_index = None
 
     def upsert_entities(self, entities: list[EntityRecord]) -> int:
         for entity in entities:
             self._entities[_key(entity.tenant_id, entity.id)] = entity
+        self._entity_index = None
         return len(entities)
 
     def upsert_relations(self, relations: list[RelationRecord]) -> int:
@@ -53,6 +62,7 @@ class InMemoryGraphStore(EntityLister, RelationLister, RelationDeletion, EntityM
 
     def delete_entity(self, entity_id: str, *, tenant_id: str) -> None:
         self._entities.pop(_key(tenant_id, entity_id), None)
+        self._entity_index = None
 
     def delete_relation(self, relation_id: str, *, tenant_id: str | None = None) -> bool:
         """Remove an edge by id (one tenant's copy when ``tenant_id`` is given).
@@ -74,13 +84,12 @@ class InMemoryGraphStore(EntityLister, RelationLister, RelationDeletion, EntityM
     def get_entity_by_name(
         self, name: str, entity_type: str | None = None, *, tenant_id: str | None = None
     ) -> EntityRecord | None:
-        target = name.lower()
-        for entity in self._entities.values():
-            if entity.name.lower() != target or not _tenant_matches(entity.tenant_id, tenant_id):
-                continue
-            if entity_type is None or entity.type == entity_type:
-                return entity
-        return None
+        return lookup_entity(
+            self._get_entity_index(),
+            name,
+            entity_type=entity_type,
+            tenant_id=tenant_id,
+        )
 
     def neighbors(
         self,
@@ -91,7 +100,9 @@ class InMemoryGraphStore(EntityLister, RelationLister, RelationDeletion, EntityM
         limit: int = 50,
         tenant_id: str | None = None,
     ) -> list[tuple[RelationRecord, EntityRecord]]:
-        frontier = {entity_name.lower()}
+        resolved = self._entity_for_name(entity_name, tenant_id)
+        start_name = resolved.name.lower() if resolved is not None else entity_name.lower()
+        frontier = {start_name}
         visited = set(frontier)
         seen_edges: set[str] = set()
         results: list[tuple[RelationRecord, EntityRecord]] = []
@@ -146,7 +157,7 @@ class InMemoryGraphStore(EntityLister, RelationLister, RelationDeletion, EntityM
     ) -> list[PathRecord]:
         source = self._entity_for_name(source_name, tenant_id)
         target = self._entity_for_name(target_name, tenant_id)
-        if source is None or target is None:
+        if source is None or target is None or source.id == target.id:
             return []
         queue: deque[tuple[EntityRecord, list[EntityRecord], list[RelationRecord]]] = deque(
             [(source, [source], [])]
@@ -259,16 +270,13 @@ class InMemoryGraphStore(EntityLister, RelationLister, RelationDeletion, EntityM
             id=entity_id, name=name, type="Entity", tenant_id=tenant_id
         )
 
+    def _get_entity_index(self) -> EntityNameIndex:
+        if self._entity_index is None:
+            self._entity_index = build_entity_index(self._entities.values())
+        return self._entity_index
+
     def _entity_for_name(self, name: str, tenant_id: str | None) -> EntityRecord | None:
-        target = name.lower()
-        return next(
-            (
-                entity
-                for entity in self._entities.values()
-                if entity.name.lower() == target and _tenant_matches(entity.tenant_id, tenant_id)
-            ),
-            None,
-        )
+        return self.get_entity_by_name(name, tenant_id=tenant_id)
 
 
 def _path(nodes: list[EntityRecord], relations: list[RelationRecord]) -> PathRecord:

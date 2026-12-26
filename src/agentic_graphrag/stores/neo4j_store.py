@@ -19,6 +19,8 @@ from agentic_graphrag.core.ports.capabilities import (
 )
 from agentic_graphrag.core.ports.stores import EntityRecord, PathRecord, RelationRecord
 from agentic_graphrag.stores.neo4j_codec import (
+    aliases_for_neo4j,
+    aliases_lower_for_neo4j,
     attrs_for_neo4j,
     attrs_from_neo4j,
     node_to_entity,
@@ -27,7 +29,13 @@ from agentic_graphrag.stores.neo4j_codec import (
     sources_from_neo4j,
 )
 from agentic_graphrag.stores.neo4j_mutation import Neo4jEntityMutation
-from agentic_graphrag.stores.neo4j_queries import neighbors_query, path_record, tenant_predicate
+from agentic_graphrag.stores.neo4j_queries import (
+    entity_by_name_query,
+    neighbors_query,
+    path_record,
+    paths_query,
+    tenant_predicate,
+)
 
 # Back-compat aliases used by unit tests.
 _attrs_for_neo4j = attrs_for_neo4j
@@ -83,7 +91,8 @@ class Neo4jGraphStore(Neo4jEntityMutation, EntityLister, Closable, Pingable):
         query = (
             f"MERGE (e:`{label}` {{id: $id, tenant_id: $tenant_id}}) "
             "SET e.name = $name, e.tenant_id = $tenant_id, "
-            "e.attributes = $attributes, e.aliases = $aliases "
+            "e.attributes = $attributes, e.aliases = $aliases, "
+            "e.aliases_lower = $aliases_lower "
             "RETURN e.id AS id"
         )
         result = session.run(
@@ -92,7 +101,8 @@ class Neo4jGraphStore(Neo4jEntityMutation, EntityLister, Closable, Pingable):
             name=ent.name,
             tenant_id=ent.tenant_id,
             attributes=attrs_for_neo4j(ent.attributes),
-            aliases=list(ent.aliases or []),
+            aliases=aliases_for_neo4j(ent.aliases),
+            aliases_lower=aliases_lower_for_neo4j(ent.aliases),
         )
         return result.single() is not None
 
@@ -144,13 +154,9 @@ class Neo4jGraphStore(Neo4jEntityMutation, EntityLister, Closable, Pingable):
     def get_entity_by_name(
         self, name: str, entity_type: str | None = None, *, tenant_id: str | None = None
     ) -> EntityRecord | None:
+        label = _validate_identifier(entity_type, "label") if entity_type else None
+        query = entity_by_name_query(label)
         with self._driver.session() as session:
-            if entity_type:
-                label = _validate_identifier(entity_type, "label")
-                query = f"MATCH (e:`{label}`) WHERE toLower(e.name) = toLower($name) "
-            else:
-                query = "MATCH (e) WHERE toLower(e.name) = toLower($name) "
-            query += f"AND {tenant_predicate('e')} RETURN e LIMIT 1"
             result = session.run(query, name=name, tenant_id=tenant_id)
             record = result.single()
             if not record:
@@ -208,19 +214,7 @@ class Neo4jGraphStore(Neo4jEntityMutation, EntityLister, Closable, Pingable):
         """Bounded enumeration of simple paths (all, not only one shortest)."""
         max_hops = max(1, min(max_hops, _MAX_PATH_HOPS))
         limit = max(1, min(limit, _MAX_PATH_LIMIT))
-        query = f"""
-        MATCH (src), (dst)
-        WHERE toLower(src.name) = toLower($source)
-          AND toLower(dst.name) = toLower($target)
-          AND src <> dst
-        MATCH path = (src)-[*1..{max_hops}]-(dst)
-        WHERE ALL(n IN nodes(path) WHERE size([m IN nodes(path) WHERE id(m) = id(n)]) = 1)
-          AND ALL(r IN relationships(path) WHERE {tenant_predicate("r")})
-          AND ALL(node IN nodes(path) WHERE {tenant_predicate("node")})
-        RETURN path
-        ORDER BY length(path) ASC
-        LIMIT $limit
-        """
+        query = paths_query(max_hops)
         return self._run_paths(
             query, source=source_name, target=target_name, limit=limit, tenant_id=tenant_id
         )

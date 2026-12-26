@@ -14,6 +14,26 @@ def tenant_predicate(alias: str) -> str:
     )
 
 
+def entity_match_predicate(alias: str, param: str) -> str:
+    """Match canonical name or alias case-insensitively using only Cypher parameters."""
+    return (
+        f"(toLower({alias}.name) = toLower(${param}) "
+        f"OR toLower(${param}) IN coalesce({alias}.aliases_lower, []) "
+        f"OR ANY(a IN coalesce({alias}.aliases, []) WHERE toLower(a) = toLower(${param})))"
+    )
+
+
+def entity_by_name_query(label: str | None = None) -> str:
+    match = f"MATCH (e:`{label}`)" if label else "MATCH (e)"
+    return (
+        f"{match} WHERE {entity_match_predicate('e', 'name')} "
+        f"AND {tenant_predicate('e')} "
+        "RETURN e "
+        "ORDER BY CASE WHEN toLower(e.name) = toLower($name) THEN 0 ELSE 1 END ASC "
+        "LIMIT 1"
+    )
+
+
 def neighbors_query(max_hops: int, relation_types: list[str] | None) -> str:
     if max_hops == 1:
         return one_hop_query(relation_types)
@@ -24,7 +44,11 @@ def neighbors_query(max_hops: int, relation_types: list[str] | None) -> str:
     """
     return f"""
     MATCH (src)
-    WHERE toLower(src.name) = toLower($name)
+    WHERE {entity_match_predicate("src", "name")}
+      AND {tenant_predicate("src")}
+    WITH src
+    ORDER BY CASE WHEN toLower(src.name) = toLower($name) THEN 0 ELSE 1 END ASC
+    LIMIT 1
     MATCH path = (src)-[*1..{max_hops}]-(dst)
     WHERE src <> dst
       AND ALL(n IN nodes(path) WHERE size([m IN nodes(path) WHERE id(m) = id(n)]) = 1)
@@ -41,14 +65,45 @@ def neighbors_query(max_hops: int, relation_types: list[str] | None) -> str:
 def one_hop_query(relation_types: list[str] | None) -> str:
     relation_pred = "AND type(r) IN $rel_types" if relation_types else ""
     return f"""
+    MATCH (src)
+    WHERE {entity_match_predicate("src", "name")}
+      AND {tenant_predicate("src")}
+    WITH src
+    ORDER BY CASE WHEN toLower(src.name) = toLower($name) THEN 0 ELSE 1 END ASC
+    LIMIT 1
     MATCH (src)-[r]-(dst)
-    WHERE toLower(src.name) = toLower($name) AND src <> dst
+    WHERE src <> dst
       {relation_pred}
       AND {tenant_predicate("r")}
-      AND {tenant_predicate("src")}
       AND {tenant_predicate("dst")}
     RETURN dst, r, 1 AS hops
     ORDER BY coalesce(r.id, ''), dst.name
+    LIMIT $limit
+    """
+
+
+def paths_query(max_hops: int) -> str:
+    return f"""
+    MATCH (src)
+    WHERE {entity_match_predicate("src", "source")}
+      AND {tenant_predicate("src")}
+    WITH src
+    ORDER BY CASE WHEN toLower(src.name) = toLower($source) THEN 0 ELSE 1 END ASC
+    LIMIT 1
+    MATCH (dst)
+    WHERE {entity_match_predicate("dst", "target")}
+      AND {tenant_predicate("dst")}
+    WITH src, dst
+    ORDER BY CASE WHEN toLower(dst.name) = toLower($target) THEN 0 ELSE 1 END ASC
+    LIMIT 1
+    WITH src, dst
+    WHERE src <> dst
+    MATCH path = (src)-[*1..{max_hops}]-(dst)
+    WHERE ALL(n IN nodes(path) WHERE size([m IN nodes(path) WHERE id(m) = id(n)]) = 1)
+      AND ALL(r IN relationships(path) WHERE {tenant_predicate("r")})
+      AND ALL(node IN nodes(path) WHERE {tenant_predicate("node")})
+    RETURN path
+    ORDER BY length(path) ASC
     LIMIT $limit
     """
 
