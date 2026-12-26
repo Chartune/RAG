@@ -210,7 +210,7 @@ def _content_aligns(ql: str, content: str) -> bool:
     try:
         left, rest = cl.split("-[", 1)
         right = rest.split("]->", 1)[1]
-        head = left.strip()
+        head = left.split("(")[0].strip()
         tail = right.split("(")[0].strip()
     except (IndexError, ValueError):
         return False

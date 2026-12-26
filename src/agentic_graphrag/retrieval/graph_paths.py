@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from agentic_graphrag.core.evidence import Candidate, CandidateSource, Citation
 from agentic_graphrag.core.ports.stores import EntityRecord, PathRecord, RelationRecord
-from agentic_graphrag.retrieval.graph_beam import edge_score, path_signature
+from agentic_graphrag.retrieval.graph_beam import edge_score, normalize_name, path_signature
 from agentic_graphrag.retrieval.provenance import source_chunk_ids, source_citations
 
 _PATH_LENGTH_BONUS = 0.01
@@ -82,10 +82,16 @@ def path_candidates(
 ) -> list[Candidate]:
     out: list[Candidate] = []
     for i, (sc, path, content) in enumerate(scored):
+        sig = path_signature(path.nodes, path.relations)
+        cid = (
+            f"path:{sig}"
+            if sig
+            else f"path:{normalize_name(source_name)}:{normalize_name(target_name)}:{i}"
+        )
         sources = source_citations(path.relations)
         out.append(
             Candidate(
-                id=f"path:{source_name}:{target_name}:{i}",
+                id=cid,
                 source=CandidateSource.GRAPH_PATH,
                 content=content,
                 score=sc,
@@ -95,7 +101,7 @@ def path_candidates(
                     "relations": [r.type for r in path.relations],
                     "relation_ids": [r.id for r in path.relations if r.id],
                     "length": path.length,
-                    "signature": path_signature(path.nodes, path.relations),
+                    "signature": sig,
                     "source_chunk_ids": source_chunk_ids(sources),
                 },
                 citations=[

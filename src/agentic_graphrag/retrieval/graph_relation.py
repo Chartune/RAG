@@ -180,3 +180,11 @@ def path_signature(nodes: list[EntityRecord], rels: list[RelationRecord]) -> str
 
 def normalize_name(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
+
+
+def is_head_entity(rel: RelationRecord, ent: EntityRecord, ends: tuple[str, str]) -> bool:
+    """True when ``ent`` is the head (and not also the tail) of ``rel``."""
+    if ent.id and ent.id in (rel.head_id, rel.tail_id):
+        return ent.id == rel.head_id and ent.id != rel.tail_id
+    ent_norm = normalize_name(ent.name)
+    return bool(ent_norm) and ent_norm == normalize_name(ends[0]) != normalize_name(ends[1])
