@@ -97,6 +97,86 @@ def test_badcase_attribution_correct_row():
     assert out["attribution"] == "correct"
 
 
+def test_badcase_zero_hit_graph_and_no_answer_attribution():
+    from agentic_graphrag.eval.badcase import attribute_row
+
+    cases = {"m1": {"gold_path": ["NovaTech", "CEO_OF", "Marcus Chen"], "hops": 0}}
+    zero_graph_row = {
+        "case_id": "m1",
+        "gold": "Marcus Chen",
+        "prediction": "无法基于现有知识回答",
+        "status": "no_answer",
+        "chain": {
+            "steps": [
+                {
+                    "sub_question": "Who is CEO_OF NovaTech Marcus Chen?",
+                    "tool_calls": [{"tool": "graph_neighbors", "hits": []}],
+                }
+            ]
+        },
+    }
+    res = attribute_row(zero_graph_row, cases)
+    assert res["attribution"] == "graph_missing"
+    assert res["hops"] == 0
+
+    retrieval_miss = {
+        "case_id": "m1",
+        "gold": "Marcus Chen",
+        "prediction": "无法基于现有知识回答",
+        "status": "no_answer",
+        "chain": {
+            "steps": [
+                {
+                    "tool_calls": [{"tool": "graph_neighbors", "hits": ["NovaTech", "CEO_OF"]}],
+                }
+            ]
+        },
+    }
+    res2 = attribute_row(retrieval_miss, cases)
+    assert res2["attribution"] == "retrieval"
+
+
+def test_cli_write_accuracy_dir_and_file_out(tmp_path: Path):
+    import argparse
+    import json
+
+    from agentic_graphrag.cli.cases import _known_entities, _write_accuracy
+
+    report_path = tmp_path / "check.jsonl"
+    report_path.write_text(
+        json.dumps(
+            {
+                "case_id": "c1",
+                "question": "Who is CEO of Apex Holdings?",
+                "gold": "Elena Varga",
+                "prediction": "Elena Varga",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    args_dir = argparse.Namespace(
+        out=str(tmp_path),
+        memory_graph=False,
+        seed_triples="data/processed/seed_triples.jsonl",
+    )
+    assert _known_entities(args_dir) is not None
+    _write_accuracy(report_path, tmp_path, args_dir)
+    assert (tmp_path / "poc_accuracy.json").exists()
+    assert (tmp_path / "check_accuracy.json").exists()
+    acc_data = json.loads((tmp_path / "check_accuracy.json").read_text(encoding="utf-8"))
+    assert "strict" in acc_data
+
+    file_target = tmp_path / "custom_acc.json"
+    args_file = argparse.Namespace(
+        out=str(file_target),
+        memory_graph=False,
+        seed_triples="data/processed/seed_triples.jsonl",
+    )
+    _write_accuracy(report_path, tmp_path, args_file)
+    assert file_target.exists()
+
+
 def test_dump_and_reload(tmp_path: Path):
     cases = [
         EvalCase(

@@ -20,6 +20,11 @@ from agentic_graphrag.eval.metrics_evidence import (
     predicted_evidence_blob,
     unbound_claim_rate,
 )
+from agentic_graphrag.eval.metrics_ir import (
+    RowIRMetrics,
+    aggregate_ir_metrics,
+    ir_metrics_for_row,
+)
 from agentic_graphrag.eval.scoring import score_pair
 from agentic_graphrag.eval.scoring_types import PairScore
 
@@ -93,6 +98,10 @@ class SystemMetrics:
     accuracy: float = 0.0
     evidence_recall: float | None = None
     evidence_recall_n: int = 0
+    recall_at_k: dict[str, float] = field(default_factory=dict)
+    precision_at_k: dict[str, float] = field(default_factory=dict)
+    mrr: float | None = None
+    ndcg_at_k: dict[str, float] = field(default_factory=dict)
     latency_p50_ms: float = 0.0
     latency_p95_ms: float = 0.0
     latency_mean_ms: float = 0.0
@@ -116,6 +125,10 @@ class SystemMetrics:
                 round(self.evidence_recall, 4) if self.evidence_recall is not None else None
             ),
             "evidence_recall_n": self.evidence_recall_n,
+            "recall_at_k": {k: round(v, 4) for k, v in self.recall_at_k.items()},
+            "precision_at_k": {k: round(v, 4) for k, v in self.precision_at_k.items()},
+            "mrr": round(self.mrr, 4) if self.mrr is not None else None,
+            "ndcg_at_k": {k: round(v, 4) for k, v in self.ndcg_at_k.items()},
             "latency_p50_ms": round(self.latency_p50_ms, 2),
             "latency_p95_ms": round(self.latency_p95_ms, 2),
             "latency_mean_ms": round(self.latency_mean_ms, 2),
@@ -136,6 +149,7 @@ class _ScoreAccum:
     tokens: list[int] = field(default_factory=list)
     calls: list[int] = field(default_factory=list)
     recalls: list[float] = field(default_factory=list)
+    ir_rows: list[RowIRMetrics] = field(default_factory=list)
     hop_stats: dict[str, dict[str, int]] = field(default_factory=dict)
 
 
@@ -174,6 +188,9 @@ def _score_one_row(
     rec = evidence_recall_for_row(row, cases_by_id)
     if rec is not None:
         acc.recalls.append(rec)
+    ir = ir_metrics_for_row(row, cases_by_id)
+    if ir is not None:
+        acc.ir_rows.append(ir)
     hops = _row_hops(row, cases_by_id)
     _bump_hop(acc, hops, s["correct"])
     metrics.cases.append(
@@ -200,7 +217,10 @@ def _pair_score(row: dict[str, Any], pred: Any, gold: Any) -> PairScore:
 def _row_hops(row: dict[str, Any], cases_by_id: dict[str, JsonObject]) -> str:
     cid = str(row.get("case_id") or row.get("id") or "")
     case = cases_by_id.get(cid, {})
-    return str(case.get("hops") or row.get("hop_count") or row.get("hops") or "unknown")
+    for raw in (case.get("hops"), row.get("hop_count"), row.get("hops")):
+        if raw is not None and str(raw) != "":
+            return str(raw)
+    return "unknown"
 
 
 def _bump_hop(acc: _ScoreAccum, hops: str, correct: bool) -> None:
@@ -225,6 +245,11 @@ def _finalize_metrics(
     metrics.cost_llm_calls_mean = statistics.fmean(acc.calls) if acc.calls else 0.0
     metrics.evidence_recall = statistics.fmean(acc.recalls) if acc.recalls else None
     metrics.evidence_recall_n = len(acc.recalls)
+    agg_ir = aggregate_ir_metrics(acc.ir_rows)
+    metrics.recall_at_k = agg_ir.recall_at_k
+    metrics.precision_at_k = agg_ir.precision_at_k
+    metrics.mrr = agg_ir.mrr
+    metrics.ndcg_at_k = agg_ir.ndcg_at_k
     metrics.fabrication_rate = fabrication_rate(rows)
     metrics.unbound_claim_rate = unbound_claim_rate(rows)
     metrics.by_hops = {

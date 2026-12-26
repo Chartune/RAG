@@ -86,6 +86,10 @@ def _summary(systems: dict[str, Any], delta: dict[str, Any]) -> dict[str, Any]:
         ),
         "accuracy_pp": delta.get("accuracy_pp"),
         "agentic_evidence_recall": systems["agentic"]["evidence_recall"],
+        "agentic_mrr": systems["agentic"].get("mrr"),
+        "agentic_recall_at_k": systems["agentic"].get("recall_at_k"),
+        "agentic_precision_at_k": systems["agentic"].get("precision_at_k"),
+        "agentic_ndcg_at_k": systems["agentic"].get("ndcg_at_k"),
         "agentic_latency_p50_ms": systems["agentic"]["latency_p50_ms"],
         "agentic_latency_p95_ms": systems["agentic"]["latency_p95_ms"],
         "agentic_cost_tokens_mean": systems["agentic"]["cost_tokens_mean"],
@@ -115,19 +119,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
     ]
     for name, metrics in (report.get("systems") or {}).items():
-        lines.append(f"### {name}")
-        lines.append("")
-        lines.append(f"- total/correct: {metrics.get('total')}/{metrics.get('correct')}")
-        lines.append(f"- accuracy: {metrics.get('accuracy_pct')}%")
-        lines.append(f"- evidence_recall: {metrics.get('evidence_recall')}")
-        p50, p95 = metrics.get("latency_p50_ms"), metrics.get("latency_p95_ms")
-        lines.append(f"- latency P50/P95: {p50} / {p95} ms")
-        lines.append(
-            f"- cost mean tokens/calls: {metrics.get('cost_tokens_mean')} / "
-            f"{metrics.get('cost_llm_calls_mean')}"
-        )
-        lines.append(f"- by_hops: `{json.dumps(metrics.get('by_hops') or {}, ensure_ascii=False)}`")
-        lines.append("")
+        lines.extend(_render_system_section(name, metrics))
     bad = report.get("badcases") or []
     lines.append(f"## Badcases ({len(bad)})")
     lines.append("")
@@ -135,6 +127,27 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(f"- `{b.get('case_id')}` gold=`{b.get('gold')}` pred=`{b.get('prediction')}`")
     lines.append("")
     return "\n".join(lines)
+
+
+def _render_system_section(name: str, metrics: dict[str, Any]) -> list[str]:
+    p50, p95 = metrics.get("latency_p50_ms"), metrics.get("latency_p95_ms")
+    return [
+        f"### {name}",
+        "",
+        f"- total/correct: {metrics.get('total')}/{metrics.get('correct')}",
+        f"- accuracy: {metrics.get('accuracy_pct')}%",
+        f"- evidence_recall: {metrics.get('evidence_recall')}",
+        f"- mrr: {metrics.get('mrr')}",
+        f"- recall_at_k: `{json.dumps(metrics.get('recall_at_k') or {}, ensure_ascii=False)}`",
+        "- precision_at_k: "
+        f"`{json.dumps(metrics.get('precision_at_k') or {}, ensure_ascii=False)}`",
+        f"- ndcg_at_k: `{json.dumps(metrics.get('ndcg_at_k') or {}, ensure_ascii=False)}`",
+        f"- latency P50/P95: {p50} / {p95} ms",
+        f"- cost mean tokens/calls: {metrics.get('cost_tokens_mean')} / "
+        f"{metrics.get('cost_llm_calls_mean')}",
+        f"- by_hops: `{json.dumps(metrics.get('by_hops') or {}, ensure_ascii=False)}`",
+        "",
+    ]
 
 
 def write_comparison_report(

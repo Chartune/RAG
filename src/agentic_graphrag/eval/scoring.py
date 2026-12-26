@@ -93,6 +93,8 @@ def score_pair(prediction: str, gold: str) -> PairScore:
         if _token_boundary_match(pn, gn):
             return {"correct": True, "score": 1.0, "method": "yes_no"}
         return _overlap_score(gold=gold, pn=pn, gn=gn)
+    if _is_negated_match(pn, gn):
+        return {"correct": False, "score": 0.0, "method": "negated"}
     if _containment_match(pn, gn):
         return {"correct": True, "score": 1.0, "method": "containment"}
     return _overlap_score(gold=gold, pn=pn, gn=gn)
@@ -120,17 +122,34 @@ def _token_boundary_match(haystack: str, needle: str) -> bool:
     return bool(re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", haystack))
 
 
+_NEG_PREFIX = (
+    r"(?:(?<!\w)(?:not|never|no|neither|nor|isn t|wasn t|aren t|weren t|"
+    r"doesn t|didn t|don t|cannot|can t|no longer)\s+(?:the\s+|a\s+|an\s+)?|(?:不是|并非|非)\s*)"
+)
+_NEG_SUFFIX = r"\s+(?:(?:is|was|are|were)\s+not|isn t|wasn t|aren t|weren t)(?!\w)"
+
+
+def _is_negated_match(pn: str, gn: str) -> bool:
+    """True when prediction explicitly negates the gold answer."""
+    if not gn or not pn or is_no_answer_gold(gn):
+        return False
+    if re.search(_NEG_PREFIX, gn):
+        return False
+    escaped = re.escape(gn)
+    if re.search(rf"{_NEG_PREFIX}{escaped}(?!\w)", pn):
+        return True
+    return bool(re.search(rf"(?<!\w){escaped}{_NEG_SUFFIX}", pn))
+
+
 def _containment_match(pn: str, gn: str) -> bool:
-    """Substring match with word boundaries for short gold answers."""
+    """Forward substring match with word boundaries for short gold answers."""
     if not gn or not pn:
         return False
     # Short single-token golds: require token boundaries (blocks no⊂know).
     gold_tokens = gn.split()
     if len(gold_tokens) == 1 and len(gn) <= 4:
-        return _token_boundary_match(pn, gn) or _token_boundary_match(gn, pn)
-    if gn in pn or pn in gn:
-        return True
-    return False
+        return _token_boundary_match(pn, gn)
+    return gn in pn
 
 
 def _early_score(pn: str, gn: str, *, pred: str = "", gold: str = "") -> PairScore | None:
@@ -234,24 +253,34 @@ def _score_report_row(row: PredictionRow, report: AccuracyReport) -> None:
     )
 
 
+def _strict_lexicon(rows: list[PredictionRow], known_entities: list[str] | None) -> list[str]:
+    lexicon = {e.strip() for e in (known_entities or []) if e and e.strip()}
+    for row in rows:
+        gold_set = row.get("gold_set")
+        if isinstance(gold_set, list):
+            lexicon.update(str(e).strip() for e in gold_set if str(e).strip())
+    return sorted(lexicon)
+
+
 def write_accuracy_summary(
     report_path: str | Path,
     out_path: str | Path,
     *,
     known_entities: list[str] | None = None,
 ) -> AccuracyReport:
-    """Write the accuracy JSON; with ``known_entities`` also a strict set view."""
+    """Write the accuracy JSON; include strict set view when entities or gold_set exist."""
     acc = score_report_file(report_path)
     summary = acc.to_dict()
-    if known_entities:
+    rows: list[PredictionRow] = [
+        json.loads(line)
+        for line in Path(report_path).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    lexicon = _strict_lexicon(rows, known_entities)
+    if lexicon:
         from agentic_graphrag.eval.scoring_strict import EntityMatcher, strict_summary
 
-        rows = [
-            json.loads(line)
-            for line in Path(report_path).read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        summary["strict"] = strict_summary(rows, EntityMatcher(known_entities)).to_dict()
+        summary["strict"] = strict_summary(rows, EntityMatcher(lexicon)).to_dict()
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

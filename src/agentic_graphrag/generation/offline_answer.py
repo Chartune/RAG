@@ -1,10 +1,6 @@
 """Offline extractive answer heuristics (split from answer.py for size).
 
-Used when LLM generation is disabled. Citation binding still goes through
-``generation.citations`` so AC-7 rules apply uniformly.
-
-Edge parsing: :mod:`agentic_graphrag.generation.offline_edges`.
-Focused multi-hop heuristics: :mod:`agentic_graphrag.generation.offline_heuristics`.
+Used when LLM generation is disabled; citation binding goes through ``generation.citations``.
 """
 
 from __future__ import annotations
@@ -12,6 +8,7 @@ from __future__ import annotations
 from agentic_graphrag.core.evidence import Candidate
 from agentic_graphrag.core.reasoning import Claim, QueryStatus, ReasoningChain
 from agentic_graphrag.generation.citations import bind_claims_to_evidence
+from agentic_graphrag.generation.claim_support import claim_supported
 from agentic_graphrag.generation.offline_edges import parse_edges
 from agentic_graphrag.generation.offline_heuristics import focused_extract
 
@@ -100,11 +97,7 @@ def _chain_incomplete(question: str, conclusions: str) -> bool:
 
 
 def _chain_hop_answer(question: str, conclusions: str) -> str | None:
-    """Final-hop conclusion of a fully parsed relation chain (any answer type).
-
-    Each hop's conclusion was direction-checked by the critic, so when every hop
-    of the parsed chain produced one, the last is the answer to the question.
-    """
+    """Final-hop conclusion of a fully parsed relation chain (any answer type)."""
     from agentic_graphrag.agent.entities import extract_entity_mentions
     from agentic_graphrag.agent.planner_chain import parse_chain
 
@@ -148,15 +141,19 @@ def _asks_person_q(question: str) -> bool:
 
 
 def _is_compound_ownership_q(question: str) -> bool:
-    """True for multi-part acquirer/HQ questions (need focused multi-hop rules).
-
-    Avoid bare ``city`` — too broad for future non-HQ questions; require HQ /
-    acquisition framing (EN) or ownership/HQ markers (ZH).
-    """
+    """True for multi-part acquirer/HQ questions (need focused multi-hop rules)."""
     ql = question.lower()
     if any(k in ql for k in ("acquir", "headquarter", "which city", "what city", "hq city")):
         return True
     return any(k in question for k in ("收购", "总部", "哪个城市", "被收购"))
+
+
+def _supporting_ids(focused: str, candidates: list[Candidate]) -> list[str]:
+    strict = [c.id for c in candidates if claim_supported(focused, c)]
+    if strict:
+        return strict[:5]
+    loose = [c.id for c in candidates if claim_supported(focused, c, require_object_anchor=False)]
+    return loose[:5] if loose else [c.id for c in candidates[:5]]
 
 
 def _apply_focused(
@@ -168,7 +165,7 @@ def _apply_focused(
     chain.answer = focused
     chain.status = QueryStatus.ANSWERED if has_graph else QueryStatus.PARTIAL
     chain.claims = bind_claims_to_evidence(
-        [Claim(text=focused, evidence_ids=[c.id for c in preferred[:5]])],
+        [Claim(text=focused, evidence_ids=_supporting_ids(focused, preferred))],
         preferred,
         fallback_text=focused,
     )

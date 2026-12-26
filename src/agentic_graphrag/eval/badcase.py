@@ -26,7 +26,7 @@ _NO_ANSWER_GOLDS = frozenset({"", "no answer", "n/a", "none", "unknown", "无法
 
 
 def _blob(row: dict[str, Any]) -> str:
-    parts: list[str] = [str(row.get("prediction") or "")]
+    parts: list[str] = []
     chain = row.get("chain") or {}
     if isinstance(chain, dict):
         parts.extend(_step_blob(chain))
@@ -44,10 +44,13 @@ def _step_blob(chain: dict[str, Any]) -> list[str]:
 
 
 def _one_step(step: dict[str, Any]) -> list[str]:
-    parts = [str(step.get("sub_question") or ""), str(step.get("conclusion") or "")]
+    parts: list[str] = [str(step.get("conclusion") or "")]
     for tc in step.get("tool_calls") or []:
-        if isinstance(tc, dict):
-            parts.extend(str(x) for x in (tc.get("hits") or []))
+        if not isinstance(tc, dict):
+            continue
+        hits = tc.get("hits") or []
+        if hits:
+            parts.extend(str(x) for x in hits)
             parts.append(str(tc.get("tool") or ""))
     return parts
 
@@ -102,7 +105,7 @@ def attribute_row(
         "n_steps": ctx.n_steps,
         "gold": ctx.gold[:_GOLD_PREVIEW],
         "prediction": ctx.pred[:_PRED_PREVIEW],
-        "hops": ctx.case.get("hops") or row.get("hops"),
+        "hops": ctx.case.get("hops") if ctx.case.get("hops") is not None else row.get("hops"),
     }
 
 
@@ -128,7 +131,7 @@ def _row_context(row: dict[str, Any], cases_by_id: dict[str, JsonObject]) -> _At
         gold_tokens=gold_tokens,
         evidence_coverage=_coverage(gold_tokens, blob),
         n_steps=len(steps),
-        has_graph_tool=_has_graph_tool(blob),
+        has_graph_tool=_has_graph_tool(steps),
         guardrail=_guardrail_text(chain, row),
         unbound=_unbound_claims(claims),
         gold_is_no=gold.strip().lower() in _NO_ANSWER_GOLDS,
@@ -148,8 +151,19 @@ def _coverage(gold_tokens: list[str], blob: str) -> float | None:
     return hits / len(gold_tokens)
 
 
-def _has_graph_tool(blob: str) -> bool:
-    return "graph_" in blob or "graph_neighbor" in blob or "graph_path" in blob
+def _has_graph_tool(steps: list[JsonObject]) -> bool:
+    return any(_step_has_graph_hits(step) for step in steps if isinstance(step, dict))
+
+
+def _step_has_graph_hits(step: JsonObject) -> bool:
+    for tc in step.get("tool_calls") or []:
+        if (
+            isinstance(tc, dict)
+            and str(tc.get("tool") or "").startswith("graph")
+            and tc.get("hits")
+        ):
+            return True
+    return False
 
 
 def _guardrail_text(chain: Any, row: dict[str, Any]) -> str:
@@ -187,11 +201,15 @@ def _early_attr(ctx: _AttrCtx) -> tuple[str, str] | None:
 
 
 def _evidence_attr(ctx: _AttrCtx) -> tuple[str, str]:
-    cov = ctx.evidence_coverage
-    if cov == 0.0 and not ctx.has_graph_tool:
+    cov = ctx.evidence_coverage or 0.0
+    if not ctx.has_graph_tool and cov < _COVERAGE_THRESHOLD:
         return "graph_missing", "no graph tool hits and gold evidence absent"
-    if (cov or 0) < _COVERAGE_THRESHOLD:
+    if cov < _COVERAGE_THRESHOLD:
         return "retrieval", f"gold evidence coverage {cov:.2f} < {_COVERAGE_THRESHOLD}"
+    if ctx.status == "no_answer" and not ctx.gold_is_no:
+        if not ctx.has_graph_tool:
+            return "graph_missing", "no_answer without graph tool hits"
+        return "retrieval", "no_answer without sufficient gold coverage"
     reason = "evidence partially present but answer incorrect"
     if ctx.unbound:
         reason += "; unbound claims"
