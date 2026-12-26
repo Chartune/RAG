@@ -83,6 +83,19 @@ class BM25FulltextStore:
         ranked = sorted(scored, key=lambda row: row[1], reverse=True)[:top_k]
         return [(chunk, float(score)) for chunk, score in ranked if score > 0]
 
+    def delete_by_doc_id(self, doc_id: str, *, tenant_id: str | None = None) -> int:
+        before = len(self._chunks)
+        self._chunks = [
+            ch
+            for ch in self._chunks
+            if not (ch.doc_id == doc_id and tenant_matches(ch.tenant_id, tenant_id))
+        ]
+        removed = before - len(self._chunks)
+        if removed:
+            self._corpus_tokens = [tokenize(c.text) for c in self._chunks]
+            self._bm25 = _SimpleBM25(self._corpus_tokens) if self._corpus_tokens else None
+        return removed
+
     def clear(self) -> None:
         self._chunks.clear()
         self._corpus_tokens.clear()

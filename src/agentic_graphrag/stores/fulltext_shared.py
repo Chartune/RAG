@@ -75,6 +75,14 @@ class SharedFileBM25Store:
             self._refresh()
             return self._inner.search(query, top_k, tenant_id=tenant_id)
 
+    def delete_by_doc_id(self, doc_id: str, *, tenant_id: str | None = None) -> int:
+        with self._lock:
+            self._refresh()
+            removed = self._inner.delete_by_doc_id(doc_id, tenant_id=tenant_id)
+            if removed:
+                self._persist()
+            return removed
+
     def clear(self) -> None:
         with self._lock:
             self._inner.clear()
