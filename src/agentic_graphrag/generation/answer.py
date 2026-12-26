@@ -28,6 +28,7 @@ from agentic_graphrag.generation.entailment import judge_claims
 from agentic_graphrag.generation.evidence_catalog import (  # noqa: F401 — re-exported
     EVIDENCE_CATALOG_LIMIT,
     EVIDENCE_CONTENT_CHARS,
+    EVIDENCE_SNIPPET_CHARS,
     _attach_evidence_catalog,
     _catalog_entry,
 )
@@ -80,7 +81,8 @@ def _repair_instruction(reason: str) -> str:
 def _format_evidence(evidence: list[Candidate]) -> str:
     lines = []
     for c in evidence:
-        lines.append(f"[{c.id}] ({c.type}, score={c.score:.3f}) {c.content[:500]}")
+        snippet = (c.content or "")[:EVIDENCE_SNIPPET_CHARS]
+        lines.append(f"[{c.id}] ({c.type}, score={c.score:.3f}) {snippet}")
     return "\n".join(lines) if lines else "(no evidence)"
 
 
@@ -174,13 +176,15 @@ def generate_answer(
     ``report_evidence_gaps``: report missing-evidence rejections as
     ``metadata.evidence_gap`` (see :mod:`.verdict`) instead of regenerating.
     """
-    _attach_evidence_catalog(chain, evidence)
     if not evidence:
         chain.honest_fallback("no evidence retrieved")
+        _attach_evidence_catalog(chain, evidence)
         return chain
 
     if not allow_llm or llm is None:
-        return offline_answer(chain, evidence, conclusions)
+        out = offline_answer(chain, evidence, conclusions)
+        _attach_evidence_catalog(out, evidence)
+        return out
 
     # Skip remote call entirely when circuit is already open (P95: avoid 3s connect).
     circuit = llm.circuit if isinstance(llm, CircuitControlledClient) else None
@@ -191,10 +195,12 @@ def generate_answer(
             "llm_error": "CircuitOpen",
             "llm_error_msg": "LLM circuit open; offline answer",
         }
-        return offline_answer(chain, evidence, conclusions)
+        out = offline_answer(chain, evidence, conclusions)
+        _attach_evidence_catalog(out, evidence)
+        return out
 
     try:
-        return _generate_with_llm(
+        out = _generate_with_llm(
             chain,
             evidence,
             llm,
@@ -204,7 +210,9 @@ def generate_answer(
             report_evidence_gaps=report_evidence_gaps,
         )
     except Exception as exc:  # noqa: BLE001 — degrade, do not 500 the API
-        return _degrade(exc, chain, evidence, conclusions=conclusions)
+        out = _degrade(exc, chain, evidence, conclusions=conclusions)
+    _attach_evidence_catalog(out, evidence)
+    return out
 
 
 def _degrade(

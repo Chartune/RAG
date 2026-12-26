@@ -57,16 +57,20 @@ def initial_state(
 ) -> AgentState:
     """Build the initial state. ``tenant_id`` MUST be set: omitting it made runs
     retrieve with ``tenant_id=None`` ("no filter") → cross-tenant leak (BL-04)."""
-    return AgentState(
+    seeded = list(evidence or [])
+    state = AgentState(
         state_version=STATE_SCHEMA_VERSION,
         question=question,
         chain=chain,
         sub_questions=[],
         current_index=0,
         hop=0,
-        evidence=list(evidence or []),
+        evidence=seeded,
         done=False,
         allow_llm=allow_llm,
         tenant_id=tenant_id,
         answer_retries=0,
     )
+    if seeded:
+        state["memory_snapshot"] = MemorySnapshot(evidence=seeded)
+    return state

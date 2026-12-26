@@ -67,6 +67,8 @@ class AgentRuntime:
         snap = state.get("memory_snapshot")
         if snap:
             self.memory = MemoryState.from_snapshot(snap)
+        elif state.get("evidence") and not self.memory.evidence:
+            self.memory.add_evidence(load_evidence(state))
         hop = int(state.get("hop") or 0)
         if hop > self.guards.state.hop:
             self.guards.state.hop = hop
@@ -293,8 +295,6 @@ class AgentRuntime:
         if state.get("done") or self.guards.state.tripped:
             return AgentNode.ANSWER
         # Belt-and-suspenders: hop cap must end the loop even if done was lost.
-        if int(state.get("hop") or 0) >= self.guard_cfg.max_hops:
-            return AgentNode.ANSWER
-        if self.guards.state.hop >= self.guard_cfg.max_hops:
+        if max(int(state.get("hop") or 0), self.guards.state.hop) >= self.guard_cfg.max_hops:
             return AgentNode.ANSWER
         return AgentNode.EXECUTOR
