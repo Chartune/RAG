@@ -53,6 +53,7 @@ class GraphRetrievalConfig(BaseModel):
     beam_width: int = 20
     high_degree_threshold: int = 30
     relation_relevance_threshold: float = 0.12
+    bridge_edges_per_layer: int = 3
 
 
 class RerankConfig(BaseModel):
@@ -272,10 +273,7 @@ def resolve_embedding_api_key(
 
 
 def load_prompt(name: PromptName, prompts_dir: str | Path | None = None) -> str:
-    """Load a prompt file by stem name (e.g. 'extract' → extract.md).
-
-    Records content hashes for reasoning-chain audit (§5.4).
-    """
+    """Load a prompt file by stem name and record content hashes (§5.4)."""
     from agentic_graphrag.prompts import record_prompt_use
 
     base = resolve_path(prompts_dir or get_config().paths.prompts_dir)

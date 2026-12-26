@@ -34,12 +34,17 @@ _RELATION_CUES: dict[str, tuple[str, ...]] = {
         "此前",
     ),
     # Ownership edges also answer "acquired / 收购" questions in this corpus.
+    # PARENT_OF and SUBSIDIARY_OF are inverse relations and share ownership cues.
     "PARENT_OF": (
         "parent",
         "owns",
         "own",
         "holding",
+        "subsidiary",
         "subsidiary of",
+        "owned by",
+        "child company",
+        "unit of",
         "parent company",
         "acquir",
         "bought",
@@ -47,12 +52,26 @@ _RELATION_CUES: dict[str, tuple[str, ...]] = {
         "母公司",
         "控股",
         "旗下",
+        "子公司",
+        "被收购",
     ),
     "SUBSIDIARY_OF": (
         "subsidiary",
+        "subsidiary of",
         "owned by",
         "child company",
         "unit of",
+        "parent",
+        "parent company",
+        "owns",
+        "own",
+        "holding",
+        "acquir",
+        "bought",
+        "收购",
+        "母公司",
+        "控股",
+        "旗下",
         "子公司",
         "被收购",
     ),
@@ -188,3 +207,23 @@ def is_head_entity(rel: RelationRecord, ent: EntityRecord, ends: tuple[str, str]
         return ent.id == rel.head_id and ent.id != rel.tail_id
     ent_norm = normalize_name(ent.name)
     return bool(ent_norm) and ent_norm == normalize_name(ends[0]) != normalize_name(ends[1])
+
+
+def select_with_bridges(
+    kept: list[tuple[float, RelationRecord, EntityRecord]],
+    pruned: list[tuple[float, RelationRecord, EntityRecord]],
+    *,
+    cap: int,
+    bridge_quota: int,
+    keep_bridges: bool,
+) -> list[tuple[float, RelationRecord, EntityRecord]]:
+    """Select up to ``cap`` edges, reserving up to ``bridge_quota`` pruned bridges."""
+    quota = max(0, min(bridge_quota, cap))
+    kept.sort(key=lambda t: (-t[0], t[1].type, t[2].name))
+    pruned.sort(key=lambda t: (-t[0], t[1].type, t[2].name))
+    if not kept:
+        return pruned[:quota]
+    if not (keep_bridges and pruned and quota > 0):
+        return kept[:cap]
+    bridges = pruned[:quota]
+    return kept[: max(0, cap - len(bridges))] + bridges
