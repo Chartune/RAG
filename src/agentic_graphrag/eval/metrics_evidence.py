@@ -86,11 +86,7 @@ def _step_parts(chain: dict[str, Any]) -> list[str]:
 
 
 def _one_step_parts(step: dict[str, Any]) -> list[str]:
-    parts = [
-        str(step.get("conclusion") or ""),
-        str(step.get("sub_question") or ""),
-    ]
-    parts.extend(str(x) for x in (step.get("evidence_ids") or []))
+    parts: list[str] = [str(x) for x in (step.get("evidence_ids") or [])]
     for tc in step.get("tool_calls") or []:
         if isinstance(tc, dict):
             parts.extend(str(x) for x in (tc.get("hits") or []))
@@ -119,8 +115,18 @@ def _skip_for_hops(
 ) -> bool:
     cid = str(row.get("case_id") or row.get("id") or "")
     case = cases_by_id.get(cid, {})
-    hops = int(case.get("hops") or row.get("hop_count") or row.get("hops") or 0)
-    return bool(hops and hops < min_hops)
+    raw = _first_not_none(case.get("hops"), row.get("hop_count"), row.get("hops"))
+    if raw is None:
+        return False
+    hops = int(raw)
+    return 0 < hops < min_hops
+
+
+def _first_not_none(*values: Any) -> Any:
+    for val in values:
+        if val is not None and str(val) != "":
+            return val
+    return None
 
 
 # Inverse / alias relation types count as the same evidence for recall.
@@ -136,13 +142,20 @@ _RELATION_ALIASES: dict[str, frozenset[str]] = {
 
 
 def _item_in_blob(item: str, blob: str) -> bool:
-    """Require all meaningful segments of a gold item to appear (not any-one-hit)."""
+    """Match slash-delimited alternatives (any alt) or all segments of a single label."""
     token = str(item).lower().strip()
     if not token:
         return False
+    if "/" in token:
+        alts = [alt.strip() for alt in token.split("/") if alt.strip()]
+        return any(_single_item_in_blob(alt, blob) for alt in alts)
+    return _single_item_in_blob(token, blob)
+
+
+def _single_item_in_blob(token: str, blob: str) -> bool:
     if _alias_hit(token, blob) or token in blob:
         return True
-    segments = [s for s in token.replace("/", " ").split() if len(s) > 1]
+    segments = [s for s in token.split() if len(s) > 1]
     return bool(segments) and all(seg in blob for seg in segments)
 
 

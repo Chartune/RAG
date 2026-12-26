@@ -34,12 +34,15 @@ from agentic_graphrag.core.reasoning import (
 from agentic_graphrag.eval.baseline_corpus import ensure_embeddings, load_or_build_chunks
 from agentic_graphrag.governance.budget import BudgetTracker
 from agentic_graphrag.llm.provider import MockLLMProvider
+from agentic_graphrag.retrieval.fulltext import FulltextRetriever
 from agentic_graphrag.retrieval.vector import VectorRetriever
+from agentic_graphrag.stores.fulltext_store import BM25FulltextStore
 from agentic_graphrag.stores.vector_store import InMemoryVectorStore
 
 _MAX_BASELINE_CALLS = 1000
 _MAX_BASELINE_TOKENS = 2_000_000
-_MOCK_EMBED_DIM = 32
+_CATALOG_SNIPPET_CHARS = 1000
+_EXPLORED_SNIPPET_CHARS = 200
 
 __all__ = [
     "BaselineResult",
@@ -71,16 +74,18 @@ class BaselineResult:
             "hop_count": 1 if self.chain.steps else 0,
             "latency_ms": self.chain.cost.latency_ms,
             "cost": self.chain.cost.model_dump(mode="json"),
+            "explored_paths": self.chain.explored_paths[:20],
+            "chain": self.chain.model_dump(mode="json"),
             "schema_version": self.chain.schema_version,
         }
 
 
 class BaselineVectorRAG:
-    """Single-round vector RAG pipeline."""
+    """Single-round vector/BM25 RAG pipeline."""
 
     def __init__(
         self,
-        retriever: VectorRetriever,
+        retriever: VectorRetriever | FulltextRetriever,
         llm: LLMClient | MockLLMProvider | None,
         *,
         top_k: int = 10,
@@ -97,8 +102,17 @@ class BaselineVectorRAG:
         candidates = self.retriever.search(question, top_k=self.top_k)
         hits = [c.id for c in candidates]
         chain.steps.append(self._retrieval_step(question, hits))
+        if candidates:
+            chain.metadata["evidence"] = [
+                {"id": c.id, "content": c.content[:_CATALOG_SNIPPET_CHARS]} for c in candidates
+            ]
+            chain.explored_paths = [
+                f"{c.id}: {c.content.strip()[:_EXPLORED_SNIPPET_CHARS]}"
+                for c in candidates[:10]
+                if c.content.strip()
+            ]
         if not candidates:
-            chain.honest_fallback("vector baseline retrieved no chunks")
+            chain.honest_fallback("baseline retrieved no chunks")
         else:
             self._fill_answer(chain, question, candidates)
         chain.cost.latency_ms = int((time.perf_counter() - t0) * MILLISECONDS_PER_SECOND)
@@ -106,13 +120,16 @@ class BaselineVectorRAG:
         return validate_reasoning_chain(chain)
 
     def _retrieval_step(self, question: str, hits: list[str]) -> ReasoningStep:
+        is_bm25 = isinstance(self.retriever, FulltextRetriever)
+        tool = RetrievalTool.FULLTEXT_SEARCH if is_bm25 else RetrievalTool.VECTOR_SEARCH
+        reason = "baseline lexical BM25 RAG" if is_bm25 else "baseline pure vector RAG"
         return ReasoningStep(
             hop=1,
             sub_question=question,
             tool_calls=[
                 ToolCallTrace(
-                    tool=RetrievalTool.VECTOR_SEARCH,
-                    reason="baseline pure vector RAG",
+                    tool=tool,
+                    reason=reason,
                     args={"top_k": self.top_k},
                     hits=hits,
                 )
@@ -177,6 +194,16 @@ class BaselineVectorRAG:
         return self.llm.complete(messages, tier=Tier.STRONG)
 
 
+def _default_chunks_path(cfg: AppConfig, chunks_path: str | Path | None) -> Path:
+    if chunks_path:
+        return resolve_path(chunks_path)
+    primary = resolve_path(f"{cfg.paths.processed_dir}/chunks.jsonl")
+    if primary.exists():
+        return primary
+    pilot = resolve_path(f"{cfg.paths.processed_dir}/pilot_chunks.jsonl")
+    return pilot if pilot.exists() else primary
+
+
 def build_baseline_pipeline(
     *,
     cfg: AppConfig | None = None,
@@ -186,29 +213,34 @@ def build_baseline_pipeline(
     allow_llm: bool = False,
     top_k: int | None = None,
 ) -> tuple[BaselineVectorRAG, list[ChunkRecord]]:
-    """Compose offline-capable baseline over interim or provided data."""
+    """Compose offline BM25 or live vector baseline over interim or pilot data."""
     cfg = cfg or get_config()
     settings = get_settings()
-    cpath = resolve_path(chunks_path or f"{cfg.paths.processed_dir}/chunks.jsonl")
+    cpath = _default_chunks_path(cfg, chunks_path)
     rpath = resolve_path(raw_docs_dir) if raw_docs_dir else resolve_path(cfg.paths.raw_docs_dir)
-    epath = resolve_path(embeddings_path or f"{cfg.paths.indexes_dir}/embeddings.jsonl")
     chunks = load_or_build_chunks(chunks_path=cpath, raw_docs_dir=rpath, cfg=cfg)
     if not chunks:
         raise RuntimeError("Baseline corpus is empty — provide chunks or raw docs")
-    llm, allow_llm = _baseline_llm(allow_llm, settings, cfg)
+    k = top_k if top_k is not None else cfg.retrieval.vector_top_k
+    llm, live = _baseline_llm(allow_llm, settings, cfg)
+    if not live or llm is None:
+        bm25_store = BM25FulltextStore()
+        bm25_store.index(chunks)
+        ft_retriever = FulltextRetriever(bm25_store, top_k=k)
+        return BaselineVectorRAG(ft_retriever, None, top_k=k, allow_llm=False), chunks
+    epath = resolve_path(embeddings_path or f"{cfg.paths.indexes_dir}/embeddings.jsonl")
     chunks = ensure_embeddings(chunks, llm, embeddings_path=epath if epath.exists() else None)
     store = InMemoryVectorStore()
     if chunks[0].embedding:
         store.ensure_collection(len(chunks[0].embedding))
     store.upsert(chunks)
-    k = top_k if top_k is not None else cfg.retrieval.vector_top_k
     retriever = VectorRetriever(store, llm, top_k=k)
-    return BaselineVectorRAG(retriever, llm, top_k=k, allow_llm=allow_llm), chunks
+    return BaselineVectorRAG(retriever, llm, top_k=k, allow_llm=True), chunks
 
 
 def _baseline_llm(
     allow_llm: bool, settings: Settings, cfg: AppConfig
-) -> tuple[LLMClient | MockLLMProvider, bool]:
+) -> tuple[LLMClient | None, bool]:
     budget = BudgetTracker(max_llm_calls=_MAX_BASELINE_CALLS, max_tokens=_MAX_BASELINE_TOKENS)
     if allow_llm and settings.llm_api_key:
         from agentic_graphrag.config import build_llm_provider
@@ -222,7 +254,7 @@ def _baseline_llm(
             ),
             True,
         )
-    return MockLLMProvider(embedding_dim=_MOCK_EMBED_DIM, budget=budget), False
+    return None, False
 
 
 def run_baseline_cases(

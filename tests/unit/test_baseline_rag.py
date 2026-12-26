@@ -92,5 +92,16 @@ def test_run_baseline_cases_and_score(tmp_path: Path) -> None:
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert rows[0]["system"] == "baseline_vector_rag"
     assert rows[0]["route"] == "baseline"
+    assert isinstance(rows[0]["chain"], dict)
+    assert isinstance(rows[0]["explored_paths"], list) and rows[0]["explored_paths"]
+    assert rows[0]["chain"]["steps"][0]["tool_calls"][0]["tool"] == "fulltext_search"
     report = score_report_file(out)
     assert report.total == 1
+
+    from agentic_graphrag.eval.metrics_evidence import evidence_recall_for_row
+
+    rec = evidence_recall_for_row(
+        rows[0],
+        {"b1": {"id": "b1", "hops": 2, "gold_path": ["Apex Holdings", "Elena Varga"]}},
+    )
+    assert rec is not None and rec > 0.0

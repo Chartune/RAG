@@ -103,6 +103,27 @@ def test_relation_cues_are_bilingual() -> None:
     assert relation_consistent("X is the CEO of Y", "X -[CEO_OF]-> Y")
     assert relation_consistent("X owns Y", "Y -[SUBSIDIARY_OF]-> X")  # compatible inverse
     assert relation_consistent("X is notable", "X -[FOUNDED]-> Y")  # no cue: not judged
+    assert claim_relations("Harbor Partnership 2024") == set()
+    assert claim_relations("BrightLink Logistics") == set()
+    assert claim_relations("Harbor Components") == set()
+    assert relation_consistent(
+        "Harbor Partnership 2024",
+        "Apex Holdings -[PARTICIPATED_IN]-> Harbor Partnership 2024 (Event)",
+    )
+
+
+def test_offline_focused_binds_supporting_evidence_beyond_top5() -> None:
+    from agentic_graphrag.generation.offline_answer import _apply_focused
+
+    unrelated = [_edge(f"u{i}", f"Entity{i}", "PRODUCES", f"Prod{i}") for i in range(6)]
+    supporting = _edge("target", "SiliconForge", "ACQUIRED", "Lumen Photonics")
+    chain = _apply_focused(
+        ReasoningChain(question="Which company did SiliconForge acquire?"),
+        "Lumen Photonics",
+        [*unrelated, supporting],
+    )
+    assert chain.claims
+    assert chain.claims[0].evidence_ids == ["target"]
 
 
 def test_gate_rejects_claim_citing_edge_with_another_relation() -> None:

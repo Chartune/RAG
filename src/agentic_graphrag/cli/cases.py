@@ -28,7 +28,7 @@ def run_cases_main(argv: list[str] | None = None) -> None:
     cfg = get_config()
     settings = get_settings()
     cases_path = resolve_path(args.cases or cfg.eval.cases_path)
-    report_dir = resolve_path(args.out or cfg.eval.report_dir)
+    report_dir = _resolve_report_dir(args.out, cfg.eval.report_dir)
     report_dir.mkdir(parents=True, exist_ok=True)
 
     from agentic_graphrag.agent.executor import Executor
@@ -69,32 +69,47 @@ def run_cases_main(argv: list[str] | None = None) -> None:
     _write_accuracy(report_path, report_dir, args)
 
 
-def _write_accuracy(report_path: Path, report_dir: Path, args: argparse.Namespace) -> None:
-    """Write ``poc_accuracy.json`` (CI contract) plus a per-run copy.
+def _resolve_report_dir(out: str | None, default_dir: str) -> Path:
+    if not out:
+        return resolve_path(default_dir)
+    resolved = resolve_path(out)
+    if resolved.suffix.lower() == ".json" and not resolved.is_dir():
+        return resolved.parent
+    return resolved
 
-    Previously every run overwrote ``poc_accuracy.json`` and ``--out`` was
-    parsed but ignored, so sequential runs clobbered each other's summaries.
-    """
+
+def _write_accuracy(report_path: Path, report_dir: Path, args: argparse.Namespace) -> None:
+    """Write ``poc_accuracy.json`` (CI contract) plus a per-run copy."""
     from agentic_graphrag.eval.scoring import write_accuracy_summary
 
     acc_path = report_dir / "poc_accuracy.json"
     acc = write_accuracy_summary(report_path, acc_path, known_entities=_known_entities(args))
     extra = {report_dir / f"{report_path.stem}_accuracy.json"}
-    if args.out and Path(args.out).name != acc_path.name:
-        extra.add(Path(args.out))
+    if args.out:
+        out_target = resolve_path(args.out)
+        if (
+            out_target.suffix.lower() == ".json"
+            and not out_target.is_dir()
+            and out_target.resolve() != acc_path.resolve()
+        ):
+            extra.add(out_target)
+    payload = acc_path.read_text(encoding="utf-8")
     for path in extra:
+        if path.is_dir():
+            continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(acc_path.read_text(encoding="utf-8"), encoding="utf-8")
+        path.write_text(payload, encoding="utf-8")
     print(f"Accuracy: {acc.correct}/{acc.total} = {acc.accuracy * 100:.1f}% → {acc_path}")
 
 
 def _known_entities(args: argparse.Namespace) -> list[str] | None:
-    """Entity lexicon for the strict set metric (memory-graph runs only)."""
+    """Entity lexicon for the strict set metric across all graph backends."""
     from agentic_graphrag.cli.cases_run import known_entity_names, load_seed_triples
 
-    if not getattr(args, "memory_graph", False) or not args.seed_triples:
+    seed_triples = getattr(args, "seed_triples", None)
+    if not seed_triples:
         return None
-    return known_entity_names(load_seed_triples(resolve_path(args.seed_triples))) or None
+    return known_entity_names(load_seed_triples(resolve_path(seed_triples))) or None
 
 
 def _parse_run_cases(argv: list[str] | None) -> argparse.Namespace:
