@@ -20,6 +20,8 @@ class QueryRequest(BaseModel):
     max_hops: int | None = Field(default=None, ge=1, le=20)
     timeout_ms: int | None = Field(default=None, ge=100, le=600_000)
     force_agentic: bool = False
+    filters: dict[str, Any] | None = None
+    score_threshold: float | None = None
 
     @field_validator("question", mode="before")
     @classmethod

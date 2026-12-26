@@ -16,7 +16,7 @@ def parse_edges(texts: list[str]) -> list[tuple[str, str, str]]:
         m = _EDGE.search(t.strip())
         if not m:
             continue
-        head = m.group(1).strip()
+        head = re.sub(r"\s*\([^)]*\)\s*$", "", m.group(1)).strip()
         rel = m.group(2).strip().upper()
         tail = re.sub(r"\s*\([^)]*\)\s*$", "", m.group(3)).strip()
         edges.append((head, rel, tail))

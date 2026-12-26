@@ -15,17 +15,18 @@ from agentic_graphrag.core.ports.capabilities import (
 )
 from agentic_graphrag.core.ports.stores import RelationRecord
 from agentic_graphrag.stores.neo4j_codec import rel_to_record
+from agentic_graphrag.stores.neo4j_queries import tenant_predicate
 
 _SAFE_RELATION = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_RELATION_TYPES = """
+_RELATION_TYPES = f"""
 MATCH (drop)-[edge]-()
-WHERE drop.id = $drop_id AND coalesce(drop.tenant_id, '') = $tenant_id
-  AND coalesce(edge.tenant_id, '') = $tenant_id
+WHERE drop.id = $drop_id AND {tenant_predicate("drop")}
+  AND {tenant_predicate("edge")}
 RETURN DISTINCT type(edge) AS kind
 """
-_DELETE_ENTITY = """
+_DELETE_ENTITY = f"""
 MATCH (entity)
-WHERE entity.id = $entity_id AND coalesce(entity.tenant_id, '') = $tenant_id
+WHERE entity.id = $entity_id AND {tenant_predicate("entity")}
 DELETE entity
 """
 
@@ -72,8 +73,8 @@ class Neo4jEntityMutation(EntityMutation, RelationLister, RelationDeletion):
             return False
         with self._driver.session() as session:
             row = session.run(
-                "MATCH ()-[r]->() WHERE r.id = $id "
-                "AND ($tenant_id IS NULL OR coalesce(r.tenant_id, '') = $tenant_id) "
+                f"MATCH ()-[r]->() WHERE r.id = $id "
+                f"AND {tenant_predicate('r')} "
                 "DELETE r RETURN count(*) AS c",
                 id=relation_id,
                 tenant_id=tenant_id,
@@ -93,16 +94,16 @@ def rewire_queries(kind: str) -> tuple[str, str]:
     """Only relationship identifiers are interpolated; every value is a parameter."""
     if not _SAFE_RELATION.fullmatch(kind):
         raise ValueError(f"Invalid relation identifier: {kind!r}")
-    match = """
+    match = f"""
 MATCH (keep), (drop)
-WHERE keep.id = $keep_id AND coalesce(keep.tenant_id, '') = $tenant_id
-  AND drop.id = $drop_id AND coalesce(drop.tenant_id, '') = $tenant_id
+WHERE keep.id = $keep_id AND {tenant_predicate("keep")}
+  AND drop.id = $drop_id AND {tenant_predicate("drop")}
 """
     outgoing = (
         match
         + f"""
 MATCH (drop)-[edge:`{kind}`]->(tail)
-WHERE coalesce(edge.tenant_id, '') = $tenant_id
+WHERE {tenant_predicate("edge")}
 WITH keep, edge, CASE WHEN tail = drop THEN keep ELSE tail END AS destination
 CREATE (keep)-[replacement:`{kind}`]->(destination)
 SET replacement = properties(edge), replacement.head_id = $keep_id,
@@ -116,7 +117,7 @@ DELETE edge
         match
         + f"""
 MATCH (head)-[edge:`{kind}`]->(drop)
-WHERE coalesce(edge.tenant_id, '') = $tenant_id
+WHERE {tenant_predicate("edge")}
 CREATE (head)-[replacement:`{kind}`]->(keep)
 SET replacement = properties(edge), replacement.tail_id = $keep_id,
     replacement.tail_name = $keep_name

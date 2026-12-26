@@ -25,6 +25,7 @@ from agentic_graphrag.retrieval.graph_beam import (
     relation_relevance,
 )
 from agentic_graphrag.retrieval.graph_paths import path_candidates, score_paths
+from agentic_graphrag.retrieval.graph_relation import is_head_entity
 from agentic_graphrag.retrieval.provenance import source_chunk_ids, source_citations
 
 if TYPE_CHECKING:
@@ -170,7 +171,7 @@ class GraphRetriever:
             sources = source_citations([rel])
             out.append(
                 Candidate(
-                    id=f"nbr:{entity_name}:{rel.type}:{ent.name}:{i}",
+                    id=f"nbr:{normalize_name(head)}:{rel.type}:{normalize_name(tail)}",
                     source=CandidateSource.GRAPH_NEIGHBOR,
                     content=content,
                     score=sc,
@@ -251,10 +252,9 @@ class GraphRetriever:
                 tenant_id=tenant_id,
             )
             for c in group:
-                key = c.content.lower()
-                if key in seen:
+                if c.id in seen:
                     continue
-                seen.add(key)
+                seen.add(c.id)
                 out.append(c)
         out.sort(key=lambda c: (-c.score, c.id))
         lim = limit or self.max_neighbors_per_layer
@@ -267,12 +267,12 @@ def _iter_beam_edges(beams: list[BeamItem]) -> Iterator[tuple[RelationRecord, En
 
 
 def _edge_labels(rel: RelationRecord, ent: EntityRecord, entity_name: str) -> tuple[str, str, str]:
-    head = rel.head_name or entity_name
-    tail = rel.tail_name or ent.name
-    if not rel.head_name and not rel.tail_name:
-        head, tail = entity_name, ent.name
-    content = f"{head} -[{rel.type}]-> {tail} ({ent.type}){validity_label(rel.attributes)}"
-    return head, tail, content
+    head, tail = rel.head_name or entity_name, rel.tail_name or ent.name
+    ent_type = ent.type.strip()
+    is_head = bool(ent_type) and is_head_entity(rel, ent, (head, tail))
+    h_lbl = f"{head} ({ent_type})" if is_head else head
+    t_lbl = f"{tail} ({ent_type})" if ent_type and not is_head else tail
+    return head, tail, f"{h_lbl} -[{rel.type}]-> {t_lbl}{validity_label(rel.attributes)}"
 
 
 def _apply_seed_boost(

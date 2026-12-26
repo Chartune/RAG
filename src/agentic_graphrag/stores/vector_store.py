@@ -7,6 +7,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 from agentic_graphrag.core.ports.stores import ChunkRecord
 from agentic_graphrag.core.tenancy import scoped_id, tenant_matches
+from agentic_graphrag.stores.metadata_filter import (
+    build_qdrant_filter,
+    metadata_matches,
+    validate_filters,
+)
 
 
 class QdrantVectorStore:
@@ -67,14 +72,19 @@ class QdrantVectorStore:
         top_k: int = 10,
         *,
         tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
     ) -> list[tuple[ChunkRecord, float]]:
-        query_filter = _qdrant_tenant_filter(tenant_id)
-        hits = self._client.query_points(
-            collection_name=self._collection,
-            query=query_vector,
-            query_filter=query_filter,
-            limit=top_k,
-        ).points
+        query_filter = build_qdrant_filter(tenant_id, filters)
+        query_kwargs: dict[str, Any] = {
+            "collection_name": self._collection,
+            "query": query_vector,
+            "query_filter": query_filter,
+            "limit": top_k,
+        }
+        if score_threshold is not None:
+            query_kwargs["score_threshold"] = score_threshold
+        hits = self._client.query_points(**query_kwargs).points
         out: list[tuple[ChunkRecord, float]] = []
         for hit in hits:
             payload: dict[str, Any] = hit.payload or {}
@@ -142,14 +152,21 @@ class InMemoryVectorStore:
         top_k: int = 10,
         *,
         tenant_id: str | None = None,
+        filters: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
     ) -> list[tuple[ChunkRecord, float]]:
+        validated = validate_filters(filters)
         scored: list[tuple[ChunkRecord, float]] = []
         for ch in self._items:
             if not tenant_matches(ch.tenant_id, tenant_id):
                 continue
+            if validated and not metadata_matches(ch.metadata, validated):
+                continue
             if not ch.embedding:
                 continue
             score = _cosine(query_vector, ch.embedding)
+            if score_threshold is not None and score < score_threshold:
+                continue
             scored.append((ch, score))
         scored.sort(key=lambda x: x[1], reverse=True)
         return scored[:top_k]
@@ -170,28 +187,11 @@ class InMemoryVectorStore:
         return None
 
 
-def _qdrant_tenant_filter(tenant_id: str | None) -> Any:
-    if tenant_id is None:
-        return None
-    from qdrant_client.http import models as qm
-
-    if tenant_id in {"", "default"}:
-        return qm.Filter(
-            should=[
-                qm.FieldCondition(key="tenant_id", match=qm.MatchAny(any=["default", ""])),
-                qm.IsEmptyCondition(is_empty=qm.PayloadField(key="tenant_id")),
-            ]
-        )
-    return qm.Filter(
-        must=[qm.FieldCondition(key="tenant_id", match=qm.MatchValue(value=tenant_id))]
-    )
-
-
 def _qdrant_doc_filter(doc_id: str, *, tenant_id: str | None) -> Any:
     from qdrant_client.http import models as qm
 
     must: list[Any] = [qm.FieldCondition(key="doc_id", match=qm.MatchValue(value=doc_id))]
-    tenant_flt = _qdrant_tenant_filter(tenant_id)
+    tenant_flt = build_qdrant_filter(tenant_id, None)
     if tenant_flt is not None:
         must.append(tenant_flt)
     return qm.Filter(must=must)

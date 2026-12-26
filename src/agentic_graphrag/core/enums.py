@@ -42,6 +42,8 @@ class ToolArgument(StrEnum):
     MAX_HOPS = "max_hops"
     RELATION_TYPES = "relation_types"
     TOP_K = "top_k"
+    FILTERS = "filters"
+    SCORE_THRESHOLD = "score_threshold"
 
 
 class CriticMode(StrEnum):
