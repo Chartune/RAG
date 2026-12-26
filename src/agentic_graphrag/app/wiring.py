@@ -27,6 +27,7 @@ from agentic_graphrag.llm.provider import MockLLMProvider
 from agentic_graphrag.retrieval.cache import RetrievalCache
 from agentic_graphrag.retrieval.fulltext import FulltextRetriever
 from agentic_graphrag.retrieval.graph import GraphRetriever
+from agentic_graphrag.retrieval.relation_embed import build_relation_embed_sim
 from agentic_graphrag.retrieval.rerankers import build_reranker
 from agentic_graphrag.retrieval.vector import VectorRetriever
 from agentic_graphrag.stores.factory import StoreBundle
@@ -82,9 +83,14 @@ def build_executor_for_service(
     ret = cfg.retrieval
     reranker = build_reranker(ret.rerank)
     vec_k, ft_k = _recall_sizes(ret, reranked=reranker is not None)
-    graph_ret = GraphRetriever.from_config(bundle.graph, cfg)
-    fulltext_ret = FulltextRetriever(bundle.fulltext, top_k=ft_k)
     llm_for_embed = _embed_llm(allow_llm=allow_llm, settings=settings, cfg=cfg)
+    relation_embed_sim = (
+        build_relation_embed_sim(llm_for_embed, schema_path=cfg.knowledge.schema_path)
+        if allow_llm and not isinstance(llm_for_embed, MockLLMProvider)
+        else None
+    )
+    graph_ret = GraphRetriever.from_config(bundle.graph, cfg, relation_embed_sim=relation_embed_sim)
+    fulltext_ret = FulltextRetriever(bundle.fulltext, top_k=ft_k)
     vector_ret = VectorRetriever(bundle.vector, llm_for_embed, top_k=vec_k)
     deps = ExecutorDeps(
         vector=vector_ret,

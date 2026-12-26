@@ -14,12 +14,12 @@ from agentic_graphrag.core.evidence import Candidate, CandidateSource, Citation
 from agentic_graphrag.core.ports.stores import EntityRecord, GraphStore, RelationRecord
 from agentic_graphrag.knowledge.temporal import validity_label
 from agentic_graphrag.retrieval.graph_beam import (
+    _BRIDGE_EDGES,
     BeamConfig,
     BeamExpander,
     BeamItem,
     RelationEmbedSim,
     blend_relation_score,
-    edge_score,
     infer_relation_types,
     normalize_name,
     relation_relevance,
@@ -50,6 +50,7 @@ class GraphRetriever:
         beam_width: int = 20,
         high_degree_threshold: int = 30,
         relation_relevance_threshold: float = 0.12,
+        bridge_edges_per_layer: int = _BRIDGE_EDGES,
         relation_embed_sim: RelationEmbedSim | None = None,
     ) -> None:
         self.store = store
@@ -60,6 +61,7 @@ class GraphRetriever:
         self.beam_width = beam_width
         self.high_degree_threshold = high_degree_threshold
         self.relation_relevance_threshold = relation_relevance_threshold
+        self.bridge_edges_per_layer = bridge_edges_per_layer
         self.relation_embed_sim = relation_embed_sim
         self._beam = BeamExpander(
             store,
@@ -69,6 +71,7 @@ class GraphRetriever:
                 beam_width=beam_width,
                 high_degree_threshold=high_degree_threshold,
                 relation_relevance_threshold=relation_relevance_threshold,
+                bridge_edges_per_layer=bridge_edges_per_layer,
                 relation_embed_sim=relation_embed_sim,
             ),
         )
@@ -78,6 +81,8 @@ class GraphRetriever:
         cls,
         store: GraphStore,
         cfg: GraphRetrievalConfig | AppConfig | None = None,
+        *,
+        relation_embed_sim: RelationEmbedSim | None = None,
     ) -> GraphRetriever:
         """Build from application / graph retrieval config (P2-RT-01 caps)."""
         from agentic_graphrag.config import AppConfig, get_config
@@ -97,6 +102,8 @@ class GraphRetriever:
             beam_width=g.beam_width,
             high_degree_threshold=g.high_degree_threshold,
             relation_relevance_threshold=g.relation_relevance_threshold,
+            bridge_edges_per_layer=g.bridge_edges_per_layer,
+            relation_embed_sim=relation_embed_sim,
         )
 
     def neighbors(
@@ -121,41 +128,30 @@ class GraphRetriever:
             sub_question=sub_question,
             tenant_id=tenant_id,
         )
-        ranked = self._rank_neighbor_edges(beams, entity_name, sub_question)
+        ranked = self._rank_neighbor_edges(beams, entity_name)
         return self._neighbor_candidates(ranked[:lim], entity_name, preferred)
-
-    def _score_edge(self, rel: RelationRecord, sub_question: str | None) -> float:
-        sim = None
-        scorer = self.relation_embed_sim
-        if scorer is not None:
-            try:
-                sim = scorer(rel.type, sub_question)
-            except Exception:  # noqa: BLE001 — lexical fallback
-                sim = None
-        return edge_score(rel, sub_question, embed_sim=sim)
 
     def _rank_neighbor_edges(
         self,
         beams: list[BeamItem],
         entity_name: str,
-        sub_question: str | None,
     ) -> list[tuple[float, RelationRecord, EntityRecord, str]]:
-        best: dict[str, tuple[float, RelationRecord, EntityRecord, str, int]] = {}
+        best: dict[str, tuple[float, int, RelationRecord, EntityRecord, str, int]] = {}
         qn = normalize_name(entity_name)
         seen = 0
-        for rel, ent in _iter_beam_edges(beams):
+        for sc, rel, ent in _iter_beam_edges(beams):
             head, tail, content = _edge_labels(rel, ent, entity_name)
             key = f"{rel.type}:{normalize_name(head)}:{normalize_name(tail)}"
-            sc = self._score_edge(rel, sub_question)
-            sc = _apply_seed_boost(sc, rel, ends=(head, tail), seed_norm=qn)
+            names = (head, tail, rel.head_name or "", rel.tail_name or "")
+            seed_rank = 0 if _names_touch_seed(names, qn) else 1
             prev = best.get(key)
             if prev is None:
-                best[key] = (sc, rel, ent, content, seen)
+                best[key] = (sc, seed_rank, rel, ent, content, seen)
                 seen += 1
             elif sc > prev[0]:
-                best[key] = (sc, rel, ent, content, prev[4])
-        ranked = sorted(best.values(), key=lambda t: (-t[0], t[4]))
-        return [(sc, rel, ent, content) for sc, rel, ent, content, _ord in ranked]
+                best[key] = (sc, min(seed_rank, prev[1]), rel, ent, content, prev[5])
+        ranked = sorted(best.values(), key=lambda t: (-t[0], t[1], t[5]))
+        return [(sc, rel, ent, content) for sc, _sr, rel, ent, content, _ord in ranked]
 
     def _neighbor_candidates(
         self,
@@ -261,9 +257,13 @@ class GraphRetriever:
         return out[:lim]
 
 
-def _iter_beam_edges(beams: list[BeamItem]) -> Iterator[tuple[RelationRecord, EntityRecord]]:
+def _iter_beam_edges(
+    beams: list[BeamItem],
+) -> Iterator[tuple[float, RelationRecord, EntityRecord]]:
     for item in beams:
-        yield from item.edges
+        if item.edges:
+            rel, ent = item.edges[-1]
+            yield item.score, rel, ent
 
 
 def _edge_labels(rel: RelationRecord, ent: EntityRecord, entity_name: str) -> tuple[str, str, str]:
@@ -275,25 +275,8 @@ def _edge_labels(rel: RelationRecord, ent: EntityRecord, entity_name: str) -> tu
     return head, tail, content
 
 
-def _apply_seed_boost(
-    score: float,
-    rel: RelationRecord,
-    *,
-    ends: tuple[str, str],
-    seed_norm: str,
-) -> float:
-    names = (*ends, rel.head_name or "", rel.tail_name or "")
-    if _names_touch_seed(names, seed_norm):
-        return score + 1.0
-    return score * 0.2
-
-
 def _names_touch_seed(names: tuple[str, ...], seed_norm: str) -> bool:
-    """True when any endpoint name involves the beam seed entity."""
+    """True when any endpoint name exactly matches the normalized seed entity."""
     if not seed_norm:
         return True
-    for name in names:
-        n = normalize_name(name)
-        if n and (n == seed_norm or seed_norm in n or n in seed_norm):
-            return True
-    return False
+    return any(normalize_name(name) == seed_norm for name in names if name)
