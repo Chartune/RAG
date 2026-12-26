@@ -41,6 +41,7 @@ def test_memory_entity_merge_rewires_edges_and_preserves_other_tenant() -> None:
     store.upsert_relations([edge, foreign])
     apply_entity_merge(MergeApply(store, keep, drop, "Canonical"))
     assert edge.head_id == keep.id
-    assert store.get_entity_by_name(drop.name) is None
+    assert store.get_entity_by_name(drop.name, tenant_id="t1") == keep
+    assert drop.id not in {e.id for e in store.list_entities(tenant_id="t1")}
     assert store.get_entity_by_name(other.name) == other
     assert foreign.head_id == "drop"

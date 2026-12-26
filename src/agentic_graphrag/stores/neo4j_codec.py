@@ -56,6 +56,33 @@ def _parse_list_of_dicts(raw: str) -> list[dict[str, Any]]:
     return []
 
 
+def aliases_for_neo4j(aliases: list[str] | None) -> list[str]:
+    """Deduplicate and strip non-empty aliases for Neo4j list storage."""
+    return list(
+        dict.fromkeys(a.strip() for a in (aliases or []) if isinstance(a, str) and a.strip())
+    )
+
+
+def aliases_lower_for_neo4j(aliases: list[str] | None) -> list[str]:
+    """Normalize aliases to collapsed lowercase strings for case-insensitive matching."""
+    return list(
+        dict.fromkeys(
+            " ".join(a.split()).lower() for a in (aliases or []) if isinstance(a, str) and a.strip()
+        )
+    )
+
+
+def aliases_from_neo4j(raw: Any) -> list[str]:
+    """Decode persisted Neo4j alias list back into EntityRecord.aliases."""
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, (list, tuple)):
+        return [str(x).strip() for x in raw if x is not None and str(x).strip()]
+    if isinstance(raw, str):
+        return [raw.strip()] if raw.strip() else []
+    return []
+
+
 def node_to_entity(node: Any) -> EntityRecord:
     labels = list(node.labels) if hasattr(node, "labels") else []
     etype = labels[0] if labels else "Entity"
@@ -65,6 +92,7 @@ def node_to_entity(node: Any) -> EntityRecord:
         name=str(props.get("name", "")),
         type=etype,
         attributes=attrs_from_neo4j(props.get("attributes")),
+        aliases=aliases_from_neo4j(props.get("aliases")),
         tenant_id=str(props.get("tenant_id") or ""),
     )
 

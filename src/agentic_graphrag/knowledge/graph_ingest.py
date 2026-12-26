@@ -135,4 +135,14 @@ class GraphIngestor:
         entities = self.graph.list_entities(
             limit=_ENTITY_SCAN_LIMIT, tenant_id=canonical_tenant(tenant_id)
         )
-        return {normalize_key(e.name): e.name for e in entities}
+        known: dict[str, str] = {}
+        for entity in entities:
+            for alias in entity.aliases:
+                key = normalize_key(alias)
+                if key:
+                    known.setdefault(key, entity.name)
+        for entity in entities:
+            key = normalize_key(entity.name)
+            if key:
+                known[key] = entity.name
+        return known

@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from agentic_graphrag.core.enums import MergeAction, MessageRole, ResolutionMethod
+from agentic_graphrag.core.ports.capabilities import EntityLister
 from agentic_graphrag.core.ports.llm import LLMClient, Message, Tier
 from agentic_graphrag.core.ports.stores import EntityRecord, GraphStore
 from agentic_graphrag.knowledge.resolution_merge import MergeApply, apply_entity_merge
@@ -23,6 +24,7 @@ from agentic_graphrag.llm.structured import complete_structured
 
 _ALIAS_SCORE = 0.95
 _NGRAM_N = 3
+_ENTITY_SCAN_LIMIT = 100_000
 
 
 def normalize_name(name: str) -> str:
@@ -127,13 +129,14 @@ class EntityResolver:
         *,
         same_type_only: bool = True,
     ) -> list[ResolutionCandidate]:
-        """Generate candidate merge pairs by string similarity."""
-        by_type: dict[str, list[EntityRecord]] = {}
+        """Generate candidate merge pairs by string similarity within each tenant."""
+        by_group: dict[tuple[str, str], list[EntityRecord]] = {}
         for e in entities:
-            by_type.setdefault(e.type if same_type_only else "*", []).append(e)
+            key = (e.tenant_id, e.type if same_type_only else "*")
+            by_group.setdefault(key, []).append(e)
 
         pairs: list[ResolutionCandidate] = []
-        for group in by_type.values():
+        for group in by_group.values():
             pairs.extend(self._pairs_in_group(group))
         pairs.sort(key=lambda c: -c.score)
         return pairs
@@ -154,30 +157,45 @@ class EntityResolver:
         else:
             score = max(jaccard(a.name, b.name), char_ngram_sim(a.name, b.name))
             method = ResolutionMethod.SIMILARITY
-            if self.canonical_name(a.name) == self.canonical_name(b.name):
+            if self._is_alias_match(a, b):
                 score = max(score, _ALIAS_SCORE)
                 method = ResolutionMethod.ALIAS
         if score < self.similarity_threshold:
             return None
         return ResolutionCandidate(left=a, right=b, score=score, method=method)
 
+    def _is_alias_match(self, a: EntityRecord, b: EntityRecord) -> bool:
+        if self.canonical_name(a.name) == self.canonical_name(b.name):
+            return True
+        keys_a = {k for x in (a.name, *a.aliases) if (k := normalize_key(x))}
+        keys_b = {k for x in (b.name, *b.aliases) if (k := normalize_key(x))}
+        return bool(keys_a & keys_b)
+
     def resolve(
         self,
         store: GraphStore,
         entities: list[EntityRecord] | None = None,
         *,
+        tenant_id: str | None = None,
         allow_llm: bool = True,
         dry_run: bool = True,
     ) -> ResolutionResult:
         """Run resolution; optionally apply merges (when store supports alias update)."""
-        if entities is None:
-            entities = []
-            if store.counts().get("entities", 0) == 0:
-                return ResolutionResult()
+        if entities is None and isinstance(store, EntityLister):
+            entities = store.list_entities(limit=_ENTITY_SCAN_LIMIT, tenant_id=tenant_id)
+        if not entities:
+            return ResolutionResult()
 
         result = ResolutionResult()
+        dropped: set[tuple[str, str]] = set()
         for cand in self.find_candidates(entities):
+            keys = ((cand.left.tenant_id, cand.left.id), (cand.right.tenant_id, cand.right.id))
+            if not dry_run and any(k in dropped for k in keys):
+                continue
+            before = len(result.merges)
             self._handle_candidate(cand, store, result, allow_llm=allow_llm, dry_run=dry_run)
+            if not dry_run and len(result.merges) > before:
+                dropped.add(keys[1])
         return result
 
     def _handle_candidate(
