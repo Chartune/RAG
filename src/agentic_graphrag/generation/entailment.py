@@ -26,12 +26,13 @@ from agentic_graphrag.core.evidence import Candidate
 from agentic_graphrag.core.json_types import JsonObject
 from agentic_graphrag.core.ports.llm import EntailmentPolicy, LLMClient
 from agentic_graphrag.core.reasoning import Claim
+from agentic_graphrag.generation.evidence_catalog import EVIDENCE_SNIPPET_CHARS
 
 logger = logging.getLogger(__name__)
 
 NOT_ENTAILED = "claim not entailed by cited evidence"
 JUDGE_ABSTAINED = "entailment_judge_abstained"
-_EVIDENCE_CHARS = 400
+_EVIDENCE_CHARS = EVIDENCE_SNIPPET_CHARS
 
 REPAIR_HINTS: dict[str, str] = {
     NOT_ENTAILED: (

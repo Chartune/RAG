@@ -259,8 +259,18 @@ def load_evidence(state: AgentState) -> list[Candidate]:
     return [Candidate.model_validate(e) for e in state.get("evidence") or []]
 
 
+def _last_step_evidence_ids(state: AgentState) -> list[str]:
+    chain = state.get("chain")
+    if not isinstance(chain, dict):
+        return []
+    steps = chain.get("steps")
+    if not steps or not isinstance(steps[-1], dict):
+        return []
+    return list(dict.fromkeys(steps[-1].get("evidence_ids") or []))
+
+
 def load_evidence_for_critic(state: AgentState) -> list[Candidate]:
-    """Prefer current-hop evidence for partial_answer; fall back to full pool.
+    """Prefer current-hop evidence in executor fusion rank order; fall back to full pool.
 
     Using the entire memory pool made hop-1 PARENT_OF edges outrank hop-2 CEO
     edges when ``extract_entity_conclusion`` scanned in insertion order.
@@ -268,15 +278,9 @@ def load_evidence_for_critic(state: AgentState) -> list[Candidate]:
     all_ev = load_evidence(state)
     if not all_ev:
         return all_ev
-    chain = state.get("chain") or {}
-    steps = chain.get("steps") if isinstance(chain, dict) else None
-    if not steps:
+    ordered_ids = _last_step_evidence_ids(state)
+    if not ordered_ids:
         return all_ev
-    last = steps[-1] if isinstance(steps[-1], dict) else None
-    if not last:
-        return all_ev
-    ids = set(last.get("evidence_ids") or [])
-    if not ids:
-        return all_ev
-    local = [c for c in all_ev if c.id in ids]
+    by_id = {c.id: c for c in all_ev}
+    local = [by_id[eid] for eid in ordered_ids if eid in by_id]
     return local if local else all_ev
